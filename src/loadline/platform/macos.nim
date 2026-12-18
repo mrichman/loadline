@@ -49,6 +49,13 @@ type
 
   ProcTaskInfo {.importc: "struct proc_taskinfo", nodecl.} = object
     pti_resident_size, pti_total_user, pti_total_system: uint64
+  ProcBsdInfo {.importc: "struct proc_bsdinfo", nodecl.} = object
+    pbi_ppid: uint32
+  ProcTaskAllInfo {.importc: "struct proc_taskallinfo", nodecl.} = object
+    pbsd: ProcBsdInfo
+    ptinfo: ProcTaskInfo
+  RusageV2 {.importc: "struct rusage_info_v2", nodecl.} = object
+    ri_diskio_bytesread, ri_diskio_byteswritten: uint64
 
   MachTimebase {.importc: "mach_timebase_info_data_t", nodecl.} = object
     numer, denom: uint32
@@ -72,7 +79,8 @@ var
   NET_RT_IFLIST2 {.importc, nodecl.}: cint
   RTM_IFINFO2 {.importc, nodecl.}: uint8
   IFT_ETHER {.importc, nodecl.}: uint8
-  PROC_PIDTASKINFO {.importc, nodecl.}: cint
+  PROC_PIDTASKALLINFO {.importc, nodecl.}: cint
+  RUSAGE_INFO_V2 {.importc, nodecl.}: cint
 
 proc mach_host_self(): MachPort {.importc, nodecl.}
 proc host_processor_info(host: MachPort; flavor: cint; outCount: ptr cuint;
@@ -91,6 +99,7 @@ proc proc_listallpids(buffer: pointer; buffersize: cint): cint {.importc, nodecl
 proc proc_pidinfo(pid, flavor: cint; arg: uint64; buffer: pointer;
                   buffersize: cint): cint {.importc, nodecl.}
 proc proc_name(pid: cint; buffer: pointer; buffersize: uint32): cint {.importc, nodecl.}
+proc proc_pid_rusage(pid, flavor: cint; buffer: ptr pointer): cint {.importc, nodecl.}
 
 let host = mach_host_self()   # cached: every call allocates a send right
 
@@ -204,15 +213,22 @@ proc readProcs(r: var Reading) =
   for i in 0 ..< max(n, 0):
     let pid = pids[i]
     if pid == 0: continue
-    var ti: ProcTaskInfo
+    var all: ProcTaskAllInfo
     # Fails with EPERM for other users' processes unless running as root.
-    if proc_pidinfo(pid, PROC_PIDTASKINFO, 0, addr ti, sizeof(ProcTaskInfo).cint) <= 0:
+    if proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, addr all, sizeof(ProcTaskAllInfo).cint) <= 0:
       continue
     if proc_name(pid, addr nameBuf[0], nameBuf.len.uint32) <= 0: continue
-    r.procs.add ProcReading(
-      pid: pid.int, name: toStr(nameBuf),
+    let ti = all.ptinfo
+    var p = ProcReading(
+      pid: pid.int, ppid: all.pbsd.pbi_ppid.int, name: toStr(nameBuf),
       cpuSeconds: (ti.pti_total_user + ti.pti_total_system).float * nsPerTick / 1e9,
       rssBytes: ti.pti_resident_size)
+    var ru: RusageV2
+    if proc_pid_rusage(pid, RUSAGE_INFO_V2, cast[ptr pointer](addr ru)) == 0:
+      p.ioKnown = true
+      p.readBytes = ru.ri_diskio_bytesread
+      p.writeBytes = ru.ri_diskio_byteswritten
+    r.procs.add p
 
 proc reading*(): Reading =
   readCpu(result)

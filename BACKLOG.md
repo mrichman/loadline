@@ -116,10 +116,47 @@ setting turns it on. Follow-ups:
 IOReport's energy-model channels give CPU, GPU and package power in watts. The
 app already uses IOReport for clock speeds.
 
-### 9. Process actions
+### 9. Process actions — **done** (except network I/O)
 
 Quit and force-quit, reveal in Finder / Explorer, a process tree view, and
 per-process disk and network I/O.
+
+Done in `src/loadline/procactions.nim` (with `native/process_macos.m`) and the
+process card:
+
+- **Quit** asks the program to exit, so it can save its work or decline. On
+  macOS an app gets an AppKit terminate request and other processes get
+  `SIGTERM`. On Windows Loadline posts `WM_CLOSE` to the process's windows; a
+  program with no window is told to use Force Quit. On Linux it sends `SIGTERM`.
+- **Force Quit** sends `SIGKILL`, or calls `TerminateProcess` on Windows.
+- Both ask first. They refuse PID 0 and 1, the Windows System process (PID 4)
+  and Loadline itself. They also refuse a PID that now belongs to a different
+  program than the row showed.
+- **Reveal** selects the program in Finder (the `.app` bundle for apps), in
+  Explorer, or through the `org.freedesktop.FileManager1` D-Bus interface,
+  falling back to opening the folder.
+- **Tree view:** List/Tree toggle, collapsible, and a filter keeps matching
+  rows' ancestors.
+- **Disk column:** read + write per second, with a tooltip that splits them.
+  - macOS: `proc_pid_rusage`.
+  - Linux: `/proc/<pid>/io`, so only your own processes unless run as root.
+  - Windows: `GetProcessIoCounters`, which counts all I/O (files, network
+    and devices); the column header's tooltip says so there.
+- Right-click menu and keyboard shortcuts (↑/↓, Delete, ⌥/Shift+Delete, Esc).
+
+Not done: **per-process network I/O.** No OS offers it to an unprivileged app
+through a public API:
+
+- macOS needs the private NetworkStatistics framework, which `nettop` uses.
+- Linux needs eBPF or netlink socket accounting with root or `CAP_NET_ADMIN`.
+- Windows needs ETW kernel network events with administrator rights. (Its
+  `GetPerTcpConnectionEStats` covers TCP only and needs admin to turn on.)
+
+Follow-ups:
+
+- Per-process network I/O through an optional privileged helper.
+- Disk I/O in the TUI's process table.
+- Process detail panel: command line, user, start time, open files.
 
 ### 10. History, export and alerts
 

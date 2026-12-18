@@ -64,9 +64,11 @@ type
 
   ProcSnapshot* = object
     pid*: int
+    ppid*: int                  ## parent process; 0 when none or unknown
     name*: string
     cpu*: float                 ## % of one core, like `top`
     mem*: uint64                ## resident bytes
+    diskRead*, diskWrite*: Option[float]   ## bytes/s; none when the OS won't say
 
   Snapshot* = object
     time*: float                ## ms since the Unix epoch
@@ -85,6 +87,7 @@ type
     prev: Reading
     prevAt: MonoTime
     prevProcCpu: Table[int, float]   # pid -> cumulative CPU seconds
+    prevProcIo: Table[int, (uint64, uint64)]   # pid -> cumulative bytes read, written
     primed: bool
     kinds: seq[CoreKind]             # cached from staticInfo on the first sample
     kindsRead: bool
@@ -193,13 +196,20 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
 
   # Per-process CPU % is relative to one core (like `top`): 200% = two cores.
   var procCpu = initTable[int, float](cur.procs.len)
+  var procIo = initTable[int, (uint64, uint64)](cur.procs.len)
   var procs = newSeq[ProcSnapshot](cur.procs.len)
   for i, p in cur.procs:
     procCpu[p.pid] = p.cpuSeconds
     var cpu = 0.0
     if secs > 0 and p.pid in s.prevProcCpu:
       cpu = max(0.0, p.cpuSeconds - s.prevProcCpu[p.pid]) / secs * 100
-    procs[i] = ProcSnapshot(pid: p.pid, name: p.name, cpu: cpu, mem: p.rssBytes)
+    procs[i] = ProcSnapshot(pid: p.pid, ppid: p.ppid, name: p.name, cpu: cpu, mem: p.rssBytes)
+    if p.ioKnown:
+      procIo[p.pid] = (p.readBytes, p.writeBytes)
+      if secs > 0 and p.pid in s.prevProcIo:
+        let (r0, w0) = s.prevProcIo[p.pid]
+        procs[i].diskRead = some rate(p.readBytes, r0, secs)
+        procs[i].diskWrite = some rate(p.writeBytes, w0, secs)
   procs.sort(proc (a, b: ProcSnapshot): int =
     result = cmp(b.cpu, a.cpu)
     if result == 0: result = cmp(b.mem, a.mem))
@@ -210,4 +220,5 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
   s.prev = cur
   s.prevAt = now
   s.prevProcCpu = procCpu
+  s.prevProcIo = procIo
   s.primed = true

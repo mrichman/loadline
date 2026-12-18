@@ -35,7 +35,10 @@ local web server and no Node.js.
 - Memory gauge (same "Memory Used" definition as Activity Monitor on macOS) and swap
 - Download and upload rates over physical interfaces (VPN tunnels and bridges are not counted twice)
 - Storage volumes with usage bars that turn amber at 75% and red at 90%
-- Process table you can filter (`⌘F` / `Ctrl F`) and sort, with per-process CPU % (100% = one core)
+- Process table you can filter (`⌘F` / `Ctrl F`) and sort, with per-process CPU % (100% = one core),
+  memory and disk I/O, as a list or a parent/child tree
+- Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
+  toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
 - Light, dark or system theme. The native title bar matches the chosen theme on all three OSes.
 - Refresh interval of 0.5 s, 1 s, 2 s or 5 s; pause with `Space`
 - Native menu bar on each OS (see [Menus](#menus)) and a Settings sheet (`⌘,` / `Ctrl+,`)
@@ -114,8 +117,10 @@ src/
     tray.nim  traytext.nim  menu bar / tray icon and its text
     tui.nim  tuiview.nim    terminal dashboard: terminal I/O, and the frames it draws
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
+    procactions.nim         Quit, Force Quit and Reveal, with their safety checks
     winres.nim              Windows: icon, manifest and version info compiled into the .exe
-    native/                 menu_*.{m,c} and tray_*.{m,c} for macOS, GTK and Win32
+    native/                 menu_*.{m,c} and tray_*.{m,c} for macOS, GTK and Win32;
+                            process_macos.m (AppKit quit, Finder reveal)
     platform/
       macos.nim  linux.nim  windows.nim          CPU, memory, disks, network, processes
       macos_cpu.nim  linux_cpu.nim  windows_cpu.nim   core types, clock speed, temperature
@@ -128,6 +133,7 @@ tests/tsysinfo.nim          backend sanity tests (run in CI on all three OSes)
 tests/ttraytext.nim         tray text formatting
 tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
 tests/ttuiview.nim          terminal frames fit every terminal size
+tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
 assets/                     icon (svg/png/ico/icns), Info.plist template, Windows manifest
 BACKLOG.md                  what's next, with stable item numbers
@@ -209,6 +215,40 @@ with check marks kept in step with the in-window controls. The macOS Edit menu
 is what makes copy, paste and select-all work in the process filter. The
 native code is in `src/loadline/native/`. With GTK 4 the window has no menu
 bar.
+
+### Process actions
+
+Select a process (click it, or use `↑` / `↓`). Then use the toolbar buttons,
+right-click it, or use the keyboard:
+
+| Action     | Keys                              | macOS                                                                       | Windows                                                                   | Linux                                                              |
+| ---------- | --------------------------------- | --------------------------------------------------------------------------- | ------------------------------------------------------------------------- | ------------------------------------------------------------------ |
+| Quit       | `Delete`, `⌘⌫` / `Ctrl+Backspace` | apps: AppKit terminate (they may ask to save, or refuse); others: `SIGTERM` | `WM_CLOSE` to its windows; a windowless program is told to use Force Quit | `SIGTERM`                                                          |
+| Force Quit | add `⌥` or `Shift`                | `SIGKILL`                                                                   | `TerminateProcess`                                                        | `SIGKILL`                                                          |
+| Reveal     |                                   | Finder, selecting the `.app` bundle for apps                                | Explorer, with the `.exe` selected                                        | the file manager via `org.freedesktop.FileManager1`, or the folder |
+
+- **Confirmation:** Quit and Force Quit always ask first, with Cancel as the
+  default.
+- **Refused:**
+  - PID 0 and 1, and the Windows System process (PID 4);
+  - Loadline itself (use its Quit menu item);
+  - a PID that now belongs to a different program than the row showed, which
+    happens when a process exits and its PID is reused.
+- **Permissions:** processes owned by other users or by the system need
+  `sudo` / administrator rights, and Loadline says so instead of failing
+  silently.
+- **Tree view:** List / Tree shows parents and children. Click ▶ to collapse
+  or expand a branch. Filtering keeps the matching processes' parents, so you
+  can see where they sit in the tree.
+- **Disk column:**
+  - It shows bytes read plus written per second; hover for the split.
+  - macOS uses `proc_pid_rusage`.
+  - Linux reads `/proc/<pid>/io`, which covers only your own processes unless
+    you run as root. The others show "—".
+  - Windows uses `GetProcessIoCounters`, which also counts network and device
+    I/O.
+- **No network column:** per-process network traffic needs root or private
+  APIs on every OS (see BACKLOG item 9).
 
 ### Terminal and server modes
 

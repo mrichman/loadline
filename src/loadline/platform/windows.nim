@@ -55,7 +55,11 @@ type
   PROCESSENTRY32W {.importc, nodecl.} = object
     dwSize: DWORD
     th32ProcessID: DWORD
+    th32ParentProcessID: DWORD
     szExeFile: array[260, Utf16Char]
+
+  IO_COUNTERS {.importc, nodecl.} = object
+    ReadTransferCount, WriteTransferCount: uint64
 
   PROCESS_MEMORY_COUNTERS {.importc, nodecl.} = object
     cb: DWORD
@@ -93,6 +97,7 @@ proc OpenProcess(access: DWORD; inherit: BOOL; pid: DWORD): HANDLE
 proc CloseHandle(h: HANDLE): BOOL
 proc GetProcessTimes(h: HANDLE; creation, exit, kernel, user: ptr FILETIME): BOOL
 proc GetProcessMemoryInfo(h: HANDLE; c: ptr PROCESS_MEMORY_COUNTERS; cb: DWORD): BOOL
+proc GetProcessIoCounters(h: HANDLE; c: ptr IO_COUNTERS): BOOL
 proc GetLogicalDriveStringsW(len: DWORD; buf: ptr Utf16Char): DWORD
 proc GetDriveTypeW(root: ptr Utf16Char): cuint
 proc GetDiskFreeSpaceExW(root: ptr Utf16Char; availToCaller, total, totalFree: ptr ULARGE_INTEGER): BOOL
@@ -216,9 +221,17 @@ proc readProcs(r: var Reading) =
       var mc = PROCESS_MEMORY_COUNTERS(cb: DWORD(sizeof(PROCESS_MEMORY_COUNTERS)))
       if GetProcessTimes(h, addr creation, addr exit, addr kernel, addr user) != 0:
         discard GetProcessMemoryInfo(h, addr mc, mc.cb)
-        r.procs.add ProcReading(pid: pid.int, name: wstr(e.szExeFile),
-                                cpuSeconds: float(ft(kernel) + ft(user)) / 1e7,
-                                rssBytes: mc.WorkingSetSize.uint64)
+        var p = ProcReading(pid: pid.int, ppid: e.th32ParentProcessID.int,
+                            name: wstr(e.szExeFile),
+                            cpuSeconds: float(ft(kernel) + ft(user)) / 1e7,
+                            rssBytes: mc.WorkingSetSize.uint64)
+        # Windows counts all I/O here (files, pipes, devices), not only disks.
+        var io: IO_COUNTERS
+        if GetProcessIoCounters(h, addr io) != 0:
+          p.ioKnown = true
+          p.readBytes = io.ReadTransferCount
+          p.writeBytes = io.WriteTransferCount
+        r.procs.add p
       discard CloseHandle(h)
     ok = Process32NextW(snap, addr e) != 0
 

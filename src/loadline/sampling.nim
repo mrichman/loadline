@@ -49,7 +49,9 @@ proc run(w: Webview) {.thread.} =
     if now < next:
       sleep max(1, min(25, (next - now).inMilliseconds.int))
       continue
-    var snap = s.sample()
+    # Every process, not just the busiest: the page filters, sorts and
+    # builds the process tree from the full list.
+    var snap = s.sample(topN = high(int))
     last = now
     next = now + initDuration(milliseconds = intervalMs.load(moRelaxed))
     let p = createShared(Snapshot)

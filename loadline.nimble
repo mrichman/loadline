@@ -44,7 +44,7 @@ task dump, "Print one JSON snapshot of the system stats (no window)":
   exec "build" / "loadline_debug".toExe & " --dump"
 
 task test, "Run the unit tests":
-  for t in ["tsysinfo", "ttraytext", "tmetrics", "ttuiview"]:
+  for t in ["tsysinfo", "ttraytext", "tmetrics", "ttuiview", "tprocactions"]:
     exec "nim c -r --hints:off tests" / t & ".nim"
 
 task webview2, "Windows: download WebView2.h into vendor/webview2/":

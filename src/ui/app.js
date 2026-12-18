@@ -21,6 +21,10 @@ const api = native ? {
   // Drives the sampler thread (interval, pause) and the native menu check marks.
   /** @param {UiState} st */
   setUiState: (st) => window.__ll_setUiState(st),
+  /** @param {number} pid @param {string} name @param {boolean} force */
+  quitProcess: (pid, name, force) => window.__ll_quitProcess(pid, name, force),
+  /** @param {number} pid @param {string} name */
+  revealProcess: (pid, name) => window.__ll_revealProcess(pid, name),
 } : createMockBackend();
 
 // What the tray icon is called where it lives.
@@ -68,6 +72,13 @@ const state = {
   last: null,
   sort: { key: "cpu", asc: false },
   filter: "",
+  view: "list",                 // or "tree"
+  /** @type {Set<number>} */
+  collapsed: new Set(),         // tree view: PIDs whose children are hidden
+  /** @type {{pid: number, name: string} | null} */
+  selected: null,
+  /** @type {number[]} */
+  rowPids: [],                  // rows in display order, for arrow keys
 };
 
 const charts = {
@@ -260,6 +271,12 @@ function renderStatic(info, app) {
   $("builtWith").textContent = `Nim ${app.nim ?? "—"} · v${app.version ?? "—"}`;
   $("aboutLine").textContent = `${app.name} ${app.version} · Nim ${app.nim}`;
   $("trayField").hidden = !app.tray;
+  const reveal = { macos: "Show in Finder", windows: "Show in Explorer" }[app.platform] ?? "Show in File Manager";
+  for (const el of document.querySelectorAll("[data-reveal-label]")) el.textContent = reveal;
+  if (app.platform === "windows") {
+    // GetProcessIoCounters counts all I/O, not just storage.
+    document.querySelector("th.col-disk").title = "All I/O (files, network, devices) per second";
+  }
   $("trayLabel").textContent = TRAY_LABELS[app.platform] ?? "Show tray icon";
   $("trayNote").hidden = !app.tray || !state.settings.tray;
   document.documentElement.dataset.platform = app.platform;
@@ -499,50 +516,272 @@ function renderDisks(disks) {
   for (const [mount, li] of rows) if (!keep.has(mount)) li.remove();
 }
 
+// ------------------------------------------------------------ processes
+
+const procKey = {
+  name: (p) => p.name.toLowerCase(),
+  pid: (p) => p.pid,
+  cpu: (p) => p.cpu,
+  mem: (p) => p.mem,
+  // Unknown I/O (another user's process) sorts below zero.
+  disk: (p) => (p.diskRead == null ? -1 : p.diskRead + (p.diskWrite ?? 0)),
+};
+
+function compareProcs(a, b) {
+  const { key, asc } = state.sort;
+  const ka = procKey[key](a), kb = procKey[key](b);
+  let r = typeof ka === "string" ? ka.localeCompare(kb) : ka - kb;
+  if (r === 0) r = a.pid - b.pid;
+  return asc ? r : -r;
+}
+
+const matches = (p, f) => p.name.toLowerCase().includes(f) || String(p.pid).startsWith(f);
+
+/** The rows to show, in order: `depth` and `kids` are for the tree view. */
+function procRows(procs) {
+  const f = state.filter;
+  if (state.view === "list") {
+    return (f ? procs.filter((p) => matches(p, f)) : [...procs])
+      .sort(compareProcs).map((p) => ({ p, depth: 0, kids: 0, open: false }));
+  }
+  // Tree: children under their parent. A process whose parent we can't see
+  // (another user's, or launchd/init when not root) is a root.
+  const byPid = new Map(procs.map((p) => [p.pid, p]));
+  const children = new Map();
+  const roots = [];
+  for (const p of procs) {
+    if (p.ppid !== p.pid && byPid.has(p.ppid)) {
+      if (!children.has(p.ppid)) children.set(p.ppid, []);
+      children.get(p.ppid).push(p);
+    } else roots.push(p);
+  }
+  // Filtering keeps each match's ancestors, so the structure stays readable.
+  let keep = null;
+  if (f) {
+    keep = new Set();
+    for (const p of procs) {
+      if (!matches(p, f)) continue;
+      for (let q = p, n = 0; q && !keep.has(q.pid) && n < 64; q = byPid.get(q.ppid), n++) keep.add(q.pid);
+    }
+  }
+  const rows = [];
+  const seen = new Set();
+  const walk = (nodes, depth) => {
+    for (const p of [...nodes].sort(compareProcs)) {
+      if ((keep && !keep.has(p.pid)) || seen.has(p.pid)) continue;
+      seen.add(p.pid);
+      const kids = (children.get(p.pid) || []).filter((c) => !keep || keep.has(c.pid));
+      const open = Boolean(keep) || !state.collapsed.has(p.pid);
+      rows.push({ p, depth, kids: kids.length, open });
+      if (open && kids.length) walk(kids, depth + 1);
+    }
+  };
+  walk(roots, 0);
+  return rows;
+}
+
 function renderProcs() {
   const s = state.last;
   if (!s) return;
   const { key, asc } = state.sort;
-  const f = state.filter;
-  let procs = s.procs;
-  if (f) procs = procs.filter((p) => p.name.toLowerCase().includes(f) || String(p.pid).startsWith(f));
-  procs = [...procs].sort((a, b) => {
-    const r = key === "name" ? a.name.localeCompare(b.name) : a[key] - b[key];
-    return asc ? r : -r;
-  });
+  const rows = procRows(s.procs);
+  state.rowPids = rows.map((r) => r.p.pid);
 
   for (const th of document.querySelectorAll(".proc-table th")) {
     th.classList.toggle("sorted", th.dataset.sort === key);
     th.classList.toggle("asc", th.dataset.sort === key && asc);
   }
 
+  // The selected process may have exited.
+  if (state.selected && !s.procs.some((p) => p.pid === state.selected.pid)) selectProc(null);
+
   const body = $("procBody");
   // Rebuild rows in place, reusing existing <tr> elements.
-  while (body.children.length > procs.length) body.lastChild.remove();
-  procs.forEach((p, i) => {
+  while (body.children.length > rows.length) body.lastChild.remove();
+  const tree = state.view === "tree";
+  rows.forEach(({ p, depth, kids, open }, i) => {
     let tr = body.children[i];
     if (!tr) {
       tr = document.createElement("tr");
-      tr.innerHTML = '<td class="col-name"></td><td class="num pid"></td>' +
+      tr.innerHTML = '<td class="col-name"><div class="tree-name">' +
+        '<button type="button" class="twisty" tabindex="-1" aria-label="Show or hide child processes">▶</button>' +
+        "<span></span></div></td><td class=\"num pid\"></td>" +
         '<td class="num"><div class="cpu-cell"><span class="mini"><i></i></span><b></b></div></td>' +
-        '<td class="num"></td>';
+        '<td class="num"></td><td class="num"></td>';
       body.appendChild(tr);
     }
+    tr.dataset.pid = p.pid;
+    tr.classList.toggle("selected", state.selected?.pid === p.pid);
     const td = tr.children;
-    td[0].textContent = p.name;
-    td[0].title = p.name;
+    td[0].style.paddingLeft = tree ? `${12 + depth * 16}px` : "";
+    const twisty = td[0].querySelector(".twisty");
+    twisty.hidden = !tree;
+    twisty.classList.toggle("leaf", kids === 0);
+    twisty.classList.toggle("open", open);
+    const name = td[0].querySelector("span");
+    name.textContent = p.name;
+    td[0].title = tree && kids > 0 && !open ? `${p.name} (${kids} hidden)` : p.name;
     td[1].textContent = p.pid;
     // Like `top`, 100% is one full core; the bar caps there.
     tr.querySelector(".mini i").style.width = `${Math.min(100, p.cpu)}%`;
     tr.querySelector("b").textContent = fmtPct(p.cpu, 1);
     td[3].textContent = fmtBytes(p.mem);
+    if (p.diskRead == null) {
+      td[4].textContent = "—";
+      td[4].title = "Not readable for this process";
+      td[4].classList.add("zero");
+    } else {
+      const total = p.diskRead + (p.diskWrite ?? 0);
+      td[4].textContent = fmtRate(total);
+      td[4].title = `Read ${fmtRate(p.diskRead)} · Write ${fmtRate(p.diskWrite ?? 0)}`;
+      td[4].classList.toggle("zero", total < 1);
+    }
   });
-  $("procEmpty").hidden = procs.length > 0;
+  $("procEmpty").hidden = rows.length > 0;
 
   const hidden = s.procCount - s.procVisible;
-  $("procNote").textContent = `Top ${s.procs.length} of ${s.procVisible} readable` +
-    (hidden > 0 ? ` · ${hidden} owned by other users or protected` : "") +
+  $("procNote").textContent = `${s.procVisible} processes` +
+    (hidden > 0 ? ` · ${hidden} more owned by other users or protected` : "") +
     " · CPU % per core";
+}
+
+/** @param {{pid: number, name: string} | null} p */
+function selectProc(p) {
+  state.selected = p ? { pid: p.pid, name: p.name } : null;
+  for (const b of document.querySelectorAll(".proc-actions button")) b.disabled = !p;
+  for (const tr of $("procBody").children) {
+    tr.classList.toggle("selected", Boolean(p) && Number(tr.dataset.pid) === p.pid);
+  }
+}
+
+const procByPid = (pid) => state.last?.procs.find((p) => p.pid === pid) ?? null;
+
+$("procBody").addEventListener("click", (e) => {
+  const tr = e.target.closest("tr");
+  if (!tr) return;
+  const pid = Number(tr.dataset.pid);
+  if (e.target.closest(".twisty")) {
+    if (state.collapsed.has(pid)) state.collapsed.delete(pid);
+    else state.collapsed.add(pid);
+    renderProcs();
+    return;
+  }
+  selectProc(state.selected?.pid === pid ? null : procByPid(pid));
+});
+
+$("procBody").addEventListener("contextmenu", (e) => {
+  const tr = e.target.closest("tr");
+  if (!tr) return;
+  e.preventDefault();
+  selectProc(procByPid(Number(tr.dataset.pid)));
+  const menu = $("procMenu");
+  menu.hidden = false;
+  const { innerWidth: w, innerHeight: h } = window;
+  const r = menu.getBoundingClientRect();
+  menu.style.left = `${Math.min(e.clientX, w - r.width - 8)}px`;
+  menu.style.top = `${Math.min(e.clientY, h - r.height - 8)}px`;
+  menu.querySelector("button").focus();
+});
+
+const hideProcMenu = () => { $("procMenu").hidden = true; };
+document.addEventListener("click", (e) => { if (!e.target.closest("#procMenu")) hideProcMenu(); });
+window.addEventListener("blur", hideProcMenu);
+document.addEventListener("scroll", hideProcMenu, true);
+
+for (const el of [$("procMenu"), document.querySelector(".proc-actions")]) {
+  el.addEventListener("click", (e) => {
+    const b = e.target.closest("button[data-action]");
+    if (!b || b.disabled) return;
+    hideProcMenu();
+    procAction(b.dataset.action);
+  });
+}
+
+for (const b of document.querySelectorAll('[data-view="procView"] button')) {
+  b.addEventListener("click", () => {
+    state.view = b.dataset.value;
+    for (const o of b.parentElement.children) o.setAttribute("aria-checked", String(o === b));
+    renderProcs();
+  });
+}
+
+document.addEventListener("keydown", (e) => {
+  if (document.querySelector("dialog[open]") || e.target instanceof HTMLInputElement) return;
+  if (e.key === "Escape" && !$("procMenu").hidden) { hideProcMenu(); return; }
+  if (!state.selected) return;
+  if (e.key === "Escape") selectProc(null);
+  else if (e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey))) {
+    e.preventDefault();
+    procAction(e.altKey || e.shiftKey ? "forceQuit" : "quit");
+  } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+    e.preventDefault();
+    const i = state.rowPids.indexOf(state.selected.pid);
+    const next = state.rowPids[Math.max(0, Math.min(state.rowPids.length - 1, i + (e.key === "ArrowDown" ? 1 : -1)))];
+    selectProc(procByPid(next));
+    document.querySelector(`#procBody tr[data-pid="${next}"]`)?.scrollIntoView({ block: "nearest" });
+  }
+});
+
+/** Resolves true if the user confirms. */
+function confirmQuit(name, force) {
+  const d = $("confirmQuit");
+  $("confirmTitle").textContent = force ? `Force quit “${name}”?` : `Quit “${name}”?`;
+  $("confirmText").textContent = force
+    ? "It will end immediately. Anything it hasn't saved will be lost."
+    : document.documentElement.dataset.platform === "windows"
+      ? "Its windows will be asked to close, as if you had clicked their close buttons."
+      : "It will be asked to quit, and may ask you to save changes first.";
+  $("confirmOk").textContent = force ? "Force Quit" : "Quit";
+  $("confirmOk").classList.toggle("danger", force);
+  d.returnValue = "";
+  d.showModal();
+  return new Promise((resolve) => d.addEventListener("close", () => resolve(d.returnValue === "ok"), { once: true }));
+}
+
+let toastTimer = null;
+function toast(message, error = false) {
+  const t = $("toast");
+  t.textContent = message;
+  t.classList.toggle("error", error);
+  t.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { t.hidden = true; }, error ? 6000 : 3000);
+}
+
+function copyText(text) {
+  // The Clipboard API isn't available to pages loaded from a string in every
+  // web view, so use a selection copy.
+  const ta = document.createElement("textarea");
+  ta.value = text;
+  ta.style.position = "fixed";
+  ta.style.opacity = "0";
+  document.body.appendChild(ta);
+  ta.select();
+  const ok = document.execCommand("copy");
+  ta.remove();
+  return ok;
+}
+
+async function procAction(action) {
+  const sel = state.selected;
+  if (!sel) return;
+  const { pid, name } = sel;
+  try {
+    if (action === "copyPid") {
+      if (copyText(String(pid))) toast(`Copied PID ${pid}`);
+    } else if (action === "reveal") {
+      const r = await api.revealProcess(pid, name);
+      if (!r.ok) toast(`Couldn't show ${name}: ${r.message}`, true);
+    } else {
+      const force = action === "forceQuit";
+      if (!(await confirmQuit(name, force))) return;
+      const r = await api.quitProcess(pid, name, force);
+      if (r.ok) toast(force ? `Force quit ${name}` : `Asked ${name} to quit`);
+      else toast(`Couldn't quit ${name}: ${r.message}`, true);
+    }
+  } catch (err) {
+    toast(`Something went wrong: ${err}`, true);
+  }
 }
 
 // ------------------------------------------------------------ startup
@@ -582,7 +821,9 @@ function createMockBackend() {
   const names = ["WindowServer", "kernel_task", "Code Helper (Renderer)", "Safari", "Mail",
     "Spotlight", "loadline", "Finder", "Dock", "Music", "Terminal", "mds_stores",
     "photoanalysisd", "Slack Helper", "docker", "zsh", "node", "cloudd", "bird", "nsurlsessiond"];
-  const procs = names.map((name, i) => ({ pid: 100 + i * 37, name, base: Math.random() * 30 }));
+  const procs = names.map((name, i) => ({ pid: 100 + i * 37, name, base: Math.random() * 30,
+    // A small tree: the first three hang off launchd/init, the rest off earlier ones.
+    ppid: i < 3 ? 1 : 100 + ((i * 7) % i) * 37 }));
   const wave = (k, a = 1) => (Math.sin(t / k) + 1) / 2 * a;
   let settings = { theme: "system", interval: 1000 };
   // ?gpus=0..3 previews the layout without a GPU or with several.
@@ -603,6 +844,10 @@ function createMockBackend() {
     loadSettings: async () => settings,
     saveSettings: async (s) => { settings = { ...s }; },
     setNativeTheme: async () => null,
+    quitProcess: async (pid, name, force) => (name === "kernel_task"
+      ? { ok: false, message: "That is a core system process." }
+      : { ok: true, message: "" }),
+    revealProcess: async () => ({ ok: false, message: "Not available in the browser preview." }),
     // Stands in for the sampler thread: pushes a mock sample every interval.
     setUiState: async (st) => {
       clearInterval(timer);
@@ -640,8 +885,11 @@ function createMockBackend() {
           util: g.vendor === "Intel" ? null : Math.min(100, wave(6 + i * 3, 80) + Math.random() * 10),
           memUsed: g.vendor === "Intel" ? null : (3 + wave(20, 2)) * 2 ** 30,
           temp: g.temp == null ? null : g.temp + wave(15, 12) })),
-        procs: procs.map((p) => ({ pid: p.pid, name: p.name,
-          cpu: Math.max(0, p.base * Math.random() * 2), mem: (p.base + 1) * 4e7 })),
+        procs: procs.map((p, i) => ({ pid: p.pid, ppid: p.ppid, name: p.name,
+          cpu: Math.max(0, p.base * Math.random() * 2), mem: (p.base + 1) * 4e7,
+          // kernel_task's counters are "not readable", like another user's process.
+          diskRead: i === 1 ? null : Math.random() < 0.7 ? 0 : Math.random() * 3e6,
+          diskWrite: i === 1 ? null : Math.random() < 0.6 ? 0 : Math.random() * 1e6 })),
         procCount: 512, procVisible: 388,
       };
     },

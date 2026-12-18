@@ -40,6 +40,11 @@ interface UiState {
   tempUnit: TempUnit;
 }
 
+interface ActionResult {
+  ok: boolean;
+  message: string;
+}
+
 interface CoreGroup {
   kind: string;
   name: string;
@@ -96,9 +101,12 @@ interface GpuSnapshot {
 
 interface ProcSnapshot {
   pid: number;
+  ppid: number;
   name: string;
   cpu: number;
   mem: number;
+  diskRead: number | null;
+  diskWrite: number | null;
 }
 
 interface Snapshot {
@@ -122,6 +130,8 @@ interface Window {
   __ll_saveSettings(settings: Settings): Promise<null>;
   __ll_setNativeTheme(mode: ThemeMode, dark: boolean): Promise<null>;
   __ll_setUiState(state: UiState): Promise<null>;
+  __ll_quitProcess(pid: number, name: string, force: boolean): Promise<ActionResult>;
+  __ll_revealProcess(pid: number, name: string): Promise<ActionResult>;
   llOnSample?(snapshot: Snapshot): void;
   llCommand?(command: string): void;
 }

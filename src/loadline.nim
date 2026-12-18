@@ -21,7 +21,7 @@
 
 import std/[os, parseopt, strutils]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, winres, tui, serve]
+                traytext, winres, tui, serve, procactions]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -119,6 +119,14 @@ proc setUiState(state: UiState) {.api.} =
   updateMenu($state.theme, state.interval, state.paused)
   setTrayEnabled(state.tray and trayAvailable())
   updateTray(trayNow.title, trayNow.tooltip, trayNow.lines, state.paused)
+
+proc quitProcess(pid: int; name: string; force: bool): ActionResult {.api.} =
+  ## Quit (ask it to exit) or Force Quit. `name` must still match the PID.
+  requestQuit(pid, name, force)
+
+proc revealProcess(pid: int; name: string): ActionResult {.api.} =
+  ## Shows the process's program file in Finder / Explorer / the file manager.
+  showProgramFile(pid, name)
 
 # ---------------------------------------------------------------- Nim → page
 

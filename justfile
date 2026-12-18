@@ -55,6 +55,8 @@ check:
     nim check --hints:off --os:windows tests/tsysinfo.nim
     nim check --hints:off --os:linux src/loadline/tui.nim
     nim check --hints:off --os:windows src/loadline/tui.nim
+    nim check --hints:off --os:linux tests/tprocactions.nim
+    nim check --hints:off --os:windows tests/tprocactions.nim
     nim check --hints:off src/loadline.nim
 
 # Regenerate src/ui/api.d.ts from the {.api.}/{.jsEvent.} procs

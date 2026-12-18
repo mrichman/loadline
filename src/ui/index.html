@@ -201,11 +201,22 @@
           <h2>Processes</h2>
           <p class="muted" id="procNote">—</p>
         </div>
-        <label class="search">
-          <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
-          <input id="procFilter" type="search" placeholder="Filter by name or PID" autocomplete="off" spellcheck="false">
-          <kbd id="findKey">⌘F</kbd>
-        </label>
+        <div class="proc-tools">
+          <div class="proc-actions" role="toolbar" aria-label="Selected process">
+            <button type="button" class="chip-btn" data-action="quit" disabled>Quit</button>
+            <button type="button" class="chip-btn danger" data-action="forceQuit" disabled>Force Quit</button>
+            <button type="button" class="chip-btn" data-action="reveal" disabled data-reveal-label>Show in Finder</button>
+          </div>
+          <div class="segmented" role="radiogroup" aria-label="Process view" data-view="procView">
+            <button type="button" role="radio" data-value="list" aria-checked="true">List</button>
+            <button type="button" role="radio" data-value="tree" aria-checked="false">Tree</button>
+          </div>
+          <label class="search">
+            <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
+            <input id="procFilter" type="search" placeholder="Filter by name or PID" autocomplete="off" spellcheck="false">
+            <kbd id="findKey">⌘F</kbd>
+          </label>
+        </div>
       </div>
       <div class="table-wrap">
         <table class="proc-table">
@@ -215,6 +226,7 @@
               <th data-sort="pid" class="num">PID</th>
               <th data-sort="cpu" class="num col-cpu">CPU</th>
               <th data-sort="mem" class="num col-mem">Memory</th>
+              <th data-sort="disk" class="num col-disk" title="Storage read + write per second">Disk</th>
             </tr>
           </thead>
           <tbody id="procBody"></tbody>
@@ -270,6 +282,31 @@
       </footer>
     </form>
   </dialog>
+
+  <!-- Quit / Force Quit confirmation -->
+  <dialog class="sheet confirm" id="confirmQuit" aria-labelledby="confirmTitle">
+    <form method="dialog">
+      <header><h2 id="confirmTitle">Quit?</h2></header>
+      <p class="muted" id="confirmText"></p>
+      <footer>
+        <span></span>
+        <span class="buttons">
+          <button class="secondary" value="cancel" autofocus>Cancel</button>
+          <button class="primary" value="ok" id="confirmOk">Quit</button>
+        </span>
+      </footer>
+    </form>
+  </dialog>
+
+  <menu class="context-menu" id="procMenu" role="menu" hidden>
+    <li><button type="button" role="menuitem" data-action="quit">Quit</button></li>
+    <li><button type="button" role="menuitem" data-action="forceQuit" class="danger">Force Quit</button></li>
+    <li class="sep" role="separator"></li>
+    <li><button type="button" role="menuitem" data-action="reveal" data-reveal-label>Show in Finder</button></li>
+    <li><button type="button" role="menuitem" data-action="copyPid">Copy PID</button></li>
+  </menu>
+
+  <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
 
   <div class="tooltip" id="tooltip" hidden></div>
 

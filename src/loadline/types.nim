@@ -48,10 +48,12 @@ type
     cores*: int            ## GPU core count where the OS reports it (Apple), else 0
 
   ProcReading* = object
-    pid*: int
+    pid*, ppid*: int       ## ppid: parent process, 0 when none or unknown
     name*: string
     cpuSeconds*: float     ## cumulative user + system CPU time
     rssBytes*: uint64
+    ioKnown*: bool         ## the OS let us read the I/O counters below
+    readBytes*, writeBytes*: uint64   ## cumulative storage I/O
 
   Reading* = object
     ## One sample of everything that changes over time.

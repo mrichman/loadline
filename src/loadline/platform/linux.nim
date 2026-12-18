@@ -133,9 +133,18 @@ proc readProcs(r: var Reading) =
     let f = stat[close + 2 .. ^1].splitWhitespace   # f[0] is field 3 (state)
     if f.len < 22: continue
     let ticks = parseBiggestUInt(f[11]).float + parseBiggestUInt(f[12]).float
-    r.procs.add ProcReading(pid: pid, name: stat[open + 1 ..< close],
-                            cpuSeconds: ticks / clockTicks,
-                            rssBytes: parseBiggestUInt(f[21]).uint64 * pageSize)
+    var p = ProcReading(pid: pid, ppid: parseInt(f[1]), name: stat[open + 1 ..< close],
+                        cpuSeconds: ticks / clockTicks,
+                        rssBytes: parseBiggestUInt(f[21]).uint64 * pageSize)
+    # /proc/<pid>/io is readable only for one's own processes (or as root).
+    # read_bytes / write_bytes count what reached the storage layer.
+    for line in readFileSafe(path / "io").splitLines:
+      if line.startsWith("read_bytes: "):
+        p.readBytes = parseBiggestUInt(line[12 .. ^1]).uint64
+        p.ioKnown = true
+      elif line.startsWith("write_bytes: "):
+        p.writeBytes = parseBiggestUInt(line[13 .. ^1]).uint64
+    r.procs.add p
 
 proc reading*(): Reading =
   readCpu(result)
