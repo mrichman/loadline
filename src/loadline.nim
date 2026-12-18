@@ -1,0 +1,204 @@
+## Loadline – a cross-platform system monitor built with Nim and the
+## operating system's native web view.
+##
+## The Nim side owns everything that touches the OS (stats, settings file,
+## window chrome, menus). The UI in `src/ui/` is plain HTML/CSS/JS, embedded
+## into the binary at compile time.
+##
+## The two sides talk through typed procs (see `loadline/bridge.nim`):
+##
+## * page → Nim: procs marked `{.api.}` below, called as `window.__ll_<name>()`
+## * Nim → page: procs marked `{.jsEvent.}`, which call `window.<name>()`
+##
+## A worker thread (`loadline/sampling.nim`) takes the samples and pushes each
+## one to the page with `llOnSample`, and to the tray icon when that is on. `src/ui/api.d.ts` holds the TypeScript
+## types generated from these procs (`loadline --api-types`).
+
+import std/[os, parseopt, strutils]
+import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
+                traytext, winres]
+
+const
+  # "/" join instead of std/os `/`, which would use the target's separator
+  # when cross-compiling (see webview.nim).
+  srcDir = currentSourcePath().replace('\\', '/').rsplit('/', 1)[0]
+  uiDir = srcDir & "/ui"
+  iconPng = staticRead(srcDir & "/../assets/icon.png")
+  # The UI is inlined into one HTML document at compile time: no files to
+  # ship next to the binary and no local web server. index.html links its
+  # CSS/JS normally, so it also opens in a browser (with mock data) for UI work.
+  indexHtml = staticRead(uiDir & "/index.html")
+    .replace("""<link rel="stylesheet" href="styles.css">""",
+             "<style>\n" & staticRead(uiDir & "/styles.css") & "</style>")
+    .replace("""<script src="charts.js"></script>""",
+             "<script>\n" & staticRead(uiDir & "/charts.js") & "</script>")
+    .replace("""<script src="app.js"></script>""",
+             "<script>\n" & staticRead(uiDir & "/app.js") & "</script>")
+
+static:
+  doAssert "href=\"styles.css\"" notin indexHtml, "UI inlining failed"
+  doAssert "src=\"app.js\"" notin indexHtml, "UI inlining failed"
+
+const platformName =
+  when defined(macosx): "macos"
+  elif defined(windows): "windows"
+  else: "linux"
+
+type
+  AppMeta = object
+    name, version, nim, platform: string
+    tray: bool                    ## a tray / menu bar icon is possible here
+
+  TempUnit = enum
+    tuCelsius = "C", tuFahrenheit = "F"
+
+  Settings = object
+    ## Saved as JSON in the user's config folder.
+    theme: ThemeMode
+    interval: int                 ## ms between samples
+    tempUnit: Option[TempUnit]    ## none: the page picks one from the locale
+    tray: bool                    ## icon in the menu bar / tray; closing hides the window
+
+  UiState = object
+    ## What the page tells Nim whenever it changes: drives the sampler, the
+    ## check marks in the native menus and the tray icon.
+    theme: ThemeMode
+    interval: int
+    paused: bool
+    tray: bool
+    tempUnit: TempUnit            ## resolved: the saved choice or the locale's
+
+var
+  ui = UiState(theme: tmSystem, interval: 1000, tempUnit: tuCelsius)
+  trayNow: tuple[title, tooltip: string; lines: seq[string]]   # latest, for redraws
+
+var view: Webview
+
+# ---------------------------------------------------------------- settings
+
+proc settingsPath*(): string =
+  ## ~/Library/Application Support on macOS, %APPDATA% on Windows,
+  ## $XDG_CONFIG_HOME (~/.config) on Linux.
+  let base = when defined(macosx): getHomeDir() / "Library" / "Application Support"
+             else: getConfigDir()
+  base / AppName / "settings.json"
+
+const defaultSettings = Settings(theme: tmSystem, interval: 1000)
+
+# ---------------------------------------------------------------- page → Nim
+
+proc appInfo(): AppMeta {.api.} =
+  AppMeta(name: AppName, version: AppVersion, nim: NimVersion, platform: platformName,
+          tray: trayAvailable())
+
+proc systemInfo(): SystemInfo {.api.} = readSystemInfo()
+
+proc loadSettings(): Settings {.api.} =
+  result = defaultSettings
+  try:
+    result = parseFile(settingsPath()).fromJs(Settings)
+    if result.interval <= 0: result.interval = defaultSettings.interval
+  except CatchableError:
+    discard   # first run or unreadable file: defaults
+
+proc saveSettings(settings: Settings) {.api.} =
+  createDir(settingsPath().parentDir)
+  writeFile(settingsPath(), settings.toJs.pretty)
+
+proc setNativeTheme(mode: ThemeMode; dark: bool) {.api.} =
+  applyNativeTheme(view.nativeWindow, mode, dark)
+
+proc setUiState(state: UiState) {.api.} =
+  ui = state
+  configureSampler(state.interval, state.paused)
+  updateMenu($state.theme, state.interval, state.paused)
+  setTrayEnabled(state.tray and trayAvailable())
+  updateTray(trayNow.title, trayNow.tooltip, trayNow.lines, state.paused)
+
+# ---------------------------------------------------------------- Nim → page
+
+proc llOnSample(snapshot: Snapshot) {.jsEvent.}
+  ## A new sample, pushed by the sampler thread.
+
+proc llCommand(command: string) {.jsEvent.}
+  ## A native menu command: "settings", "pause", "theme:dark", ...
+
+const apiTypes = apiTypeScript()
+
+proc onSnapshot(snap: sink Snapshot) =
+  ## Runs on the UI thread (the sampler dispatches it there).
+  if trayEnabled():
+    trayNow = (trayTitle(snap), trayTooltip(AppName, snap),
+                trayLines(snap, fahrenheit = ui.tempUnit == tuFahrenheit))
+    updateTray(trayNow.title, trayNow.tooltip, trayNow.lines, ui.paused)
+  llOnSample(snap)
+
+proc onMenuCommand(cmd: MenuCommand) =
+  ## Menu clicks arrive on the UI thread, so the page can be called directly.
+  case cmd
+  of mcSettings: llCommand("settings")
+  of mcPause: llCommand("pause")
+  of mcFind: llCommand("find")
+  of mcThemeSystem: llCommand("theme:system")
+  of mcThemeLight: llCommand("theme:light")
+  of mcThemeDark: llCommand("theme:dark")
+  of mcInterval500: llCommand("interval:500")
+  of mcInterval1000: llCommand("interval:1000")
+  of mcInterval2000: llCommand("interval:2000")
+  of mcInterval5000: llCommand("interval:5000")
+  of mcQuit: view.terminate()
+  of mcNone, mcAbout: discard
+
+# ---------------------------------------------------------------- main
+
+proc dump() =
+  ## Headless mode for scripts, CI and debugging without a display.
+  var s: Sampler
+  discard s.sample()
+  sleep 1000
+  echo pretty(%*{"system": readSystemInfo().toJs, "sample": s.sample(topN = 10).toJs})
+
+proc runApp(debug: bool) =
+  view = newWebview(debug)
+  defer: view.destroy()
+  view.title = AppName
+  view.setSize(960, 640, shMin)
+  view.setSize(1280, 840, shNone)
+  let settings = loadSettings()
+  # Saved settings go in before the page loads, so the first paint already
+  # has the right theme.
+  view.addInitScript("window.__LL_PLATFORM__ = " & $(%platformName) & ";" &
+                     "window.__LL_SETTINGS__ = " & $settings.toJs & ";")
+  bindApi(view)
+  installMenu(view, AboutInfo(
+    name: AppName, version: AppVersion, copyright: AppCopyright, license: AppLicense,
+    iconPng: iconPng,
+    comments: "A cross-platform system monitor built with Nim " & NimVersion &
+              " and the system web view."), onMenuCommand)
+  installTray(view, AppName, iconPng, onMenuCommand)
+  setTrayEnabled(settings.tray and trayAvailable())   # before the page is up
+  applyNativeTheme(view.nativeWindow, settings.theme, false)
+  view.html = indexHtml
+  startSampler(view, onSnapshot, settings.interval)
+  view.run()
+  stopSampler()
+  removeTray()
+
+when isMainModule:
+  var debug = false
+  for kind, key, val in getopt():
+    case key
+    of "dump": dump(); quit 0
+    of "debug": debug = true
+    of "version", "v": echo AppName, " ", AppVersion; quit 0
+    of "api-types": stdout.write apiTypes; quit 0
+    of "help", "h":
+      echo AppName, " ", AppVersion, "\n\nUsage: loadline [--debug] [--dump] [--api-types] [--version]\n",
+           "  --debug      enable the web inspector\n",
+           "  --dump       print one JSON snapshot and exit (no window)\n",
+           "  --api-types  print the TypeScript types of the Nim ⇄ page API"
+      quit 0
+    else:
+      stderr.writeLine "unknown option: ", key
+      quit 1
+  runApp(debug)

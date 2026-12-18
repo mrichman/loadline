@@ -1,0 +1,19 @@
+# Build output
+build/
+dist/
+nimcache/
+*.exe
+
+# Downloaded at build time on Windows (`nimble webview2`)
+vendor/webview2/
+
+# Editors / OS
+.DS_Store
+.vscode/
+.idea/
+.ruff_cache/
+.claude/
+
+# Test executables (nim c -r tests/tX.nim writes them next to the source)
+tests/*
+!tests/*.nim

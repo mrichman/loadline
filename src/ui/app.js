@@ -1,0 +1,650 @@
+/// <reference path="api.d.ts" />
+// Loadline UI. Nim binds typed functions on `window` (__ll_*, typed in
+// api.d.ts, which is generated from the Nim procs) and pushes samples to
+// window.llOnSample from its sampler thread. Opened directly in a browser,
+// the page uses a mock backend so the UI can be developed without a rebuild.
+"use strict";
+
+const $ = (id) => document.getElementById(id);
+const native = typeof window.__ll_appInfo === "function";
+
+// ------------------------------------------------------------ backend bridge
+
+const api = native ? {
+  appInfo: () => window.__ll_appInfo(),
+  systemInfo: () => window.__ll_systemInfo(),
+  loadSettings: () => window.__ll_loadSettings(),
+  /** @param {Settings} s */
+  saveSettings: (s) => window.__ll_saveSettings(s),
+  /** @param {ThemeMode} mode @param {boolean} dark */
+  setNativeTheme: (mode, dark) => window.__ll_setNativeTheme(mode, dark),
+  // Drives the sampler thread (interval, pause) and the native menu check marks.
+  /** @param {UiState} st */
+  setUiState: (st) => window.__ll_setUiState(st),
+} : createMockBackend();
+
+// What the tray icon is called where it lives.
+const TRAY_LABELS = { macos: "Show in menu bar", windows: "Show in system tray", linux: "Show in panel" };
+
+// ------------------------------------------------------------ formatting
+
+const UNITS = ["B", "KB", "MB", "GB", "TB", "PB"];
+function fmtBytes(n, digits = 1) {
+  if (!n || n < 1) return "0 B";
+  const i = Math.min(Math.floor(Math.log(n) / Math.log(1024)), UNITS.length - 1);
+  const v = n / Math.pow(1024, i);
+  return `${v.toFixed(i === 0 ? 0 : v >= 100 ? 0 : digits)} ${UNITS[i]}`;
+}
+const fmtRate = (n) => `${fmtBytes(n)}/s`;
+const fmtPct = (v, digits = 0) => `${(v ?? 0).toFixed(digits)}%`;
+function fmtUptime(s) {
+  s = Math.floor(s);
+  const d = Math.floor(s / 86400), h = Math.floor((s % 86400) / 3600), m = Math.floor((s % 3600) / 60);
+  if (d > 0) return `${d}d ${h}h ${m}m`;
+  if (h > 0) return `${h}h ${m}m`;
+  return `${m}m ${s % 60}s`;
+}
+const level = (pct) => (pct >= 90 ? "crit" : pct >= 75 ? "hot" : "");
+const fmtFreq = (mhz) => (mhz == null ? "—" : mhz >= 1000
+  ? `${(mhz / 1000).toFixed(2)}<small>GHz</small>` : `${mhz.toFixed(0)}<small>MHz</small>`);
+const fmtFreqText = (mhz) => fmtFreq(mhz).replace(/<\/?small>/g, (t) => (t[1] === "/" ? "" : " "));
+function fmtTemp(c, html = false) {
+  if (c == null) return "—";
+  const f = state.settings.tempUnit === "F";
+  const v = (f ? c * 9 / 5 + 32 : c).toFixed(0);
+  return html ? `${v}<small>°${f ? "F" : "C"}</small>` : `${v} °${f ? "F" : "C"}`;
+}
+
+// ------------------------------------------------------------ state
+
+const state = {
+  // The native app injects saved settings before the page loads, so the
+  // right theme is applied on the very first paint.
+  /** @type {Settings} */
+  settings: Object.assign({ theme: "system", interval: 1000, tempUnit: null, tray: false },
+                          window.__LL_SETTINGS__ || {}),
+  paused: false,
+  /** @type {Snapshot | null} */
+  last: null,
+  sort: { key: "cpu", asc: false },
+  filter: "",
+};
+
+const charts = {
+  cpu: new TimeChart($("cpuChart"), {
+    series: [{ key: "user", label: "User", color: "--cpu" },
+             { key: "sys", label: "System", color: "--cpu-sys" }],
+    max: 100, stacked: true, timeAxis: true,
+    format: (v, tip) => `${v.toFixed(tip ? 1 : 0)}%`,
+  }),
+  mem: new TimeChart($("memChart"), {
+    series: [{ key: "mem", label: "Memory", color: "--mem" }],
+    max: 100, axis: false, format: (v) => `${v.toFixed(1)}%`,
+  }),
+  net: new TimeChart($("netChart"), {
+    series: [{ key: "rx", label: "Download", color: "--rx" },
+             { key: "tx", label: "Upload", color: "--tx" }],
+    minMax: 1024,
+    format: (v, tip) => (tip ? fmtRate(v) : fmtBytes(v, 0)),
+  }),
+};
+
+// ------------------------------------------------------------ theme
+
+const systemDark = window.matchMedia("(prefers-color-scheme: dark)");
+
+function applyTheme() {
+  const mode = state.settings.theme;
+  const dark = mode === "dark" || (mode === "system" && systemDark.matches);
+  document.documentElement.dataset.theme = dark ? "dark" : "light";
+  setSegmented("theme", mode);
+  api.setNativeTheme(mode, dark).catch(() => {});
+  syncState();
+  Object.values(charts).forEach((c) => c.draw());
+}
+systemDark.addEventListener("change", () => state.settings.theme === "system" && applyTheme());
+
+// ------------------------------------------------------------ controls
+
+// Every segmented control with data-setting="x" edits state.settings.x; the
+// top bar and the Settings sheet share settings, so all copies stay in sync.
+function setSegmented(setting, value) {
+  for (const seg of document.querySelectorAll(`.segmented[data-setting="${setting}"]`)) {
+    for (const b of seg.querySelectorAll("button")) {
+      b.setAttribute("aria-checked", String(b.dataset.value === String(value)));
+    }
+  }
+}
+
+function saveSettings() { api.saveSettings(state.settings).catch(() => {}); }
+
+// Fahrenheit where people expect it, unless the user picked a unit (click the
+// temperature tile or use Settings).
+const localeTempUnit = () => (/^en-(US|LR|MM)$|^en$/.test(navigator.language) ? "F" : "C");
+
+function syncState() {
+  api.setUiState({ theme: state.settings.theme, interval: state.settings.interval,
+                   paused: state.paused, tray: state.settings.tray,
+                   tempUnit: state.settings.tempUnit ?? localeTempUnit() }).catch(() => {});
+}
+
+function setSetting(key, value) {
+  state.settings[key] = value;
+  setSegmented(key, value);
+  saveSettings();
+  if (key === "theme") applyTheme();
+  if (key === "interval" || key === "tray" || key === "tempUnit") syncState();
+  if (key === "tray") $("trayNote").hidden = !value;
+  if (key === "tempUnit" && state.last) render(state.last, false);
+}
+
+document.addEventListener("click", (e) => {
+  const b = e.target.closest(".segmented[data-setting] button");
+  if (!b) return;
+  const key = b.closest(".segmented").dataset.setting;
+  const v = b.dataset.value;
+  setSetting(key, key === "interval" ? Number(v) : key === "tray" ? v === "true" : v);
+});
+
+$("tempStat").addEventListener("click", () =>
+  setSetting("tempUnit", state.settings.tempUnit === "F" ? "C" : "F"));
+
+function setPaused(p) {
+  state.paused = p;
+  $("pauseBtn").classList.toggle("paused", p);
+  $("pauseBtn").title = p ? "Resume updates (Space)" : "Pause updates (Space)";
+  updateStatus();
+  syncState();
+}
+$("pauseBtn").addEventListener("click", () => setPaused(!state.paused));
+
+function updateStatus() {
+  const el = $("status");
+  el.classList.toggle("paused", state.paused);
+  el.classList.toggle("preview", !native);
+  $("statusText").textContent = state.paused ? "Paused" : native ? "Live" : "Preview data";
+}
+
+const isMac = /Mac/.test(navigator.platform) || window.__LL_PLATFORM__ === "macos";
+const mod = isMac ? "⌘" : "Ctrl+";
+$("findKey").textContent = isMac ? "⌘F" : "Ctrl F";
+$("shortcutList").innerHTML = [
+  ["Pause or resume", "Space"], ["Filter processes", `${mod}F`],
+  ["Clear filter", "Esc"], ["Settings", `${mod},`],
+].map(([what, key]) => `<dt>${what}</dt><dd><kbd>${key}</kbd></dd>`).join("");
+
+// ------------------------------------------------------------ settings sheet
+
+function openSettings() {
+  const d = $("settings");
+  if (!d.open) d.showModal();
+}
+$("settingsBtn").addEventListener("click", openSettings);
+
+// Commands from the native menu bar (see src/loadline/menu.nim).
+window.llCommand = (cmd) => {
+  const [name, arg] = cmd.split(":");
+  if (name === "settings") openSettings();
+  else if (name === "pause") setPaused(!state.paused);
+  else if (name === "theme") setSetting("theme", arg);
+  else if (name === "interval") setSetting("interval", Number(arg));
+  else if (name === "find") { $("procFilter").focus(); $("procFilter").select(); }
+};
+
+document.addEventListener("keydown", (e) => {
+  const inInput = e.target instanceof HTMLInputElement;
+  if ($("settings").open) return;   // the dialog handles its own keys (Esc closes it)
+  if ((e.metaKey || e.ctrlKey) && e.key === ",") {
+    e.preventDefault();
+    openSettings();
+  } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+    e.preventDefault();
+    $("procFilter").focus();
+    $("procFilter").select();
+  } else if (e.key === "Escape" && inInput) {
+    e.target.value = "";
+    state.filter = "";
+    e.target.blur();
+    renderProcs();
+  } else if (e.key === " " && !inInput) {
+    e.preventDefault();
+    setPaused(!state.paused);
+  }
+});
+
+$("procFilter").addEventListener("input", (e) => {
+  state.filter = e.target.value.trim().toLowerCase();
+  renderProcs();
+});
+
+document.querySelector(".proc-table thead").addEventListener("click", (e) => {
+  const th = e.target.closest("th");
+  if (!th) return;
+  const key = th.dataset.sort;
+  if (state.sort.key === key) state.sort.asc = !state.sort.asc;
+  else state.sort = { key, asc: key === "name" || key === "pid" };
+  renderProcs();
+});
+
+// ------------------------------------------------------------ samples
+
+// Nim's sampler thread pushes every snapshot here; nothing polls.
+window.llOnSample = (snapshot) => {
+  if (state.paused) return;   // one may already be on its way when pausing
+  try {
+    render(snapshot);
+  } catch (err) {
+    console.error("render failed", err);
+  }
+};
+
+// ------------------------------------------------------------ rendering
+
+const KIND_NAMES = { E: "efficiency", P: "performance" };
+
+/** @param {SystemInfo} info @param {AppMeta} app */
+function renderStatic(info, app) {
+  $("hostLine").textContent = `${info.hostname} · ${info.os}`;
+  // "Apple M4 Pro · 4 efficiency · 10 performance" on hybrid CPUs.
+  const counts = {};
+  for (const k of info.coreKinds || "") counts[k] = (counts[k] || 0) + 1;
+  const kinds = Object.entries(counts).map(([k, n]) => `${n} ${KIND_NAMES[k] || "other"}`);
+  $("cpuModel").textContent = [info.cpuModel, ...kinds].join(" · ");
+  $("osName").textContent = info.os;
+  $("kernel").textContent = info.kernel;
+  $("arch").textContent = info.arch;
+  $("cores2").textContent = info.physicalCores === info.logicalCores
+    ? `${info.logicalCores}`
+    : `${info.physicalCores} physical · ${info.logicalCores} logical`;
+  $("memTotal").textContent = `${fmtBytes(info.totalMemory)} installed`;
+  $("builtWith").textContent = `Nim ${app.nim ?? "—"} · v${app.version ?? "—"}`;
+  $("aboutLine").textContent = `${app.name} ${app.version} · Nim ${app.nim}`;
+  $("trayField").hidden = !app.tray;
+  $("trayLabel").textContent = TRAY_LABELS[app.platform] ?? "Show tray icon";
+  $("trayNote").hidden = !app.tray || !state.settings.tray;
+  document.documentElement.dataset.platform = app.platform;
+}
+
+// Core groups are rebuilt only when the grouping changes; tiles are reused
+// between samples so their bars animate.
+let coreGroupsKey = "";
+const coreEls = [];
+function renderCores(cpu) {
+  const groups = cpu.groups && cpu.groups.length
+    ? cpu.groups : [{ kind: "", name: "Cores", cores: cpu.cores.map((_, i) => i), load: cpu.total, freq: null }];
+  const key = groups.map((g) => `${g.kind}${g.cores.length}`).join(",");
+  const host = $("coreGroups");
+  if (key !== coreGroupsKey) {
+    coreGroupsKey = key;
+    host.textContent = "";
+    coreEls.length = 0;
+    for (const g of groups) {
+      const el = document.createElement("div");
+      el.className = "core-group";
+      el.dataset.kind = g.kind;
+      el.style.flex = `${g.cores.length} 1 ${Math.max(220, Math.min(g.cores.length, 6) * 42)}px`;
+      el.innerHTML = '<div class="cores-head"><span class="label"></span><span class="group-stats"></span></div>' +
+                     '<div class="cores"></div>';
+      el.querySelector(".label").textContent = g.kind
+        ? `${g.name} cores` : groups.length === 1 ? "Per core" : g.name;
+      const tiles = el.querySelector(".cores");
+      for (const i of g.cores) {
+        const t = document.createElement("div");
+        t.className = "core";
+        t.innerHTML = '<div class="bar-v"><div class="fill"></div></div><span></span>';
+        tiles.appendChild(t);
+        coreEls[i] = t;
+      }
+      host.appendChild(el);
+    }
+  }
+  groups.forEach((g, gi) => {
+    const el = host.children[gi];
+    const n = g.cores.length;
+    el.querySelector(".group-stats").innerHTML = `${n} ${n === 1 ? "core" : "cores"} · <b>${fmtPct(g.load)}</b>` +
+      (g.freq != null ? ` · <b>${fmtFreqText(g.freq)}</b>` : "");
+    g.cores.forEach((i, k) => {
+      const t = coreEls[i], pct = cpu.cores[i] ?? 0, mhz = cpu.freq ? cpu.freq[i] : null;
+      t.className = `core ${level(pct)}`;
+      t.firstChild.firstChild.style.height = `${pct}%`;
+      t.lastChild.textContent = Math.round(pct);
+      const what = g.kind ? `${g.name} core ${k + 1}` : `Core ${i + 1}`;
+      t.title = `${what}: ${pct.toFixed(1)}%` + (mhz != null ? ` · ${fmtFreqText(mhz)}` : "");
+    });
+  });
+}
+
+function renderCpu(s) {
+  const c = s.cpu;
+  $("cpuValue").innerHTML = `${c.total.toFixed(0)}<small>%</small>`;
+  const user = c.user ?? c.total, sys = c.system ?? 0;
+  $("splitUser").style.width = `${user}%`;
+  $("splitSys").style.width = `${sys}%`;
+  $("cpuUser").textContent = fmtPct(user, 1);
+  $("cpuSys").textContent = fmtPct(sys, 1);
+  $("cpuIdle").textContent = fmtPct(c.idle ?? 100 - c.total, 1);
+
+  // Tiles appear once the platform reports the value (temperature and load
+  // average aren't available everywhere).
+  if (c.temp != null) {
+    $("tempStat").hidden = false;
+    $("cpuTemp").innerHTML = fmtTemp(c.temp, true);
+    $("cpuTemp").className = `stat-value ${c.temp >= 95 ? "crit" : c.temp >= 85 ? "hot" : ""}`;
+  }
+  if (c.freqAvg !== undefined && (c.freqAvg != null || (c.freq && c.freq.length))) {
+    $("freqStat").hidden = false;
+    $("cpuFreq").innerHTML = fmtFreq(c.freqAvg);
+    const parts = (c.groups || []).filter((g) => g.kind && g.freq != null)
+      .map((g) => `${g.kind} ${fmtFreqText(g.freq)}`);
+    $("cpuFreqNote").textContent = parts.length ? parts.join(" · ")
+      : c.freqAvg == null ? "all cores idle" : "average of active cores";
+  }
+  if (s.load && s.load.length === 3) {
+    $("loadStat").hidden = false;
+    ["load1", "load5", "load15"].forEach((id, i) => { $(id).textContent = s.load[i].toFixed(2); });
+  }
+  $("cpuUptime").textContent = fmtUptime(s.uptime);
+  $("procCountNote").textContent = `${s.procCount} processes`;
+  renderCores(c);
+}
+
+function render(s, fresh = true) {
+  state.last = s;
+
+  // CPU
+  renderCpu(s);
+  if (fresh) charts.cpu.push(s.time, [s.cpu.user ?? s.cpu.total, s.cpu.system ?? 0]);
+
+  // Memory
+  const memPct = s.mem.total ? (s.mem.used / s.mem.total) * 100 : 0;
+  if (!fresh) { renderGpus(s.gpus || [], s.time, false); return; }
+  $("memPct").innerHTML = `${memPct.toFixed(0)}<small>%</small>`;
+  const gauge = $("memGauge");
+  gauge.style.strokeDashoffset = String(314.16 * (1 - memPct / 100));
+  gauge.style.stroke = memPct >= 90 ? "var(--crit)" : memPct >= 80 ? "var(--warn)" : "var(--mem)";
+  $("memUsed").textContent = fmtBytes(s.mem.used);
+  $("memAvail").textContent = fmtBytes(s.mem.available);
+  $("memSwap").textContent = s.mem.swapTotal
+    ? `${fmtBytes(s.mem.swapUsed)} of ${fmtBytes(s.mem.swapTotal)}` : "None";
+  charts.mem.push(s.time, [memPct]);
+
+  // Network
+  $("rxRate").textContent = fmtRate(s.net.rxRate);
+  $("txRate").textContent = fmtRate(s.net.txRate);
+  $("rxTotal").textContent = `${fmtBytes(s.net.rxTotal)} received`;
+  $("txTotal").textContent = `${fmtBytes(s.net.txTotal)} sent`;
+  charts.net.push(s.time, [s.net.rxRate, s.net.txRate]);
+
+  renderGpus(s.gpus || [], s.time);
+  renderDisks(s.disks);
+
+  // System
+  $("procCount").textContent = String(s.procCount);
+
+  renderProcs();
+}
+
+// ------------------------------------------------------------ GPU
+
+const GPU_COLORS = ["--gpu", "--gpu2", "--gpu3"];
+let gpuChart = null, gpuChartKey = "";
+
+function gpuMemText(g) {
+  if (g.memUsed == null) return g.memTotal ? `${fmtBytes(g.memTotal)} VRAM` : "Memory not reported";
+  if (g.unified) return `${fmtBytes(g.memUsed)} of unified memory`;
+  return g.memTotal ? `${fmtBytes(g.memUsed)} of ${fmtBytes(g.memTotal)} VRAM` : `${fmtBytes(g.memUsed)} in use`;
+}
+
+function renderGpus(gpus, time, fresh = true) {
+  const card = $("gpuCard");
+  card.hidden = gpus.length === 0;
+  document.querySelector(".grid").classList.toggle("has-gpu", gpus.length > 0);
+  if (!gpus.length) return;
+
+  // Chart: one series per GPU that reports utilization (rebuilt if the set changes).
+  const charted = gpus.map((g, i) => ({ g, i })).filter((x) => x.g.util != null).slice(0, GPU_COLORS.length);
+  const key = charted.map((x) => x.g.name).join("|");
+  if (key !== gpuChartKey) {
+    gpuChartKey = key;
+    const old = $("gpuChart");
+    const canvas = old.cloneNode(false);   // fresh canvas drops the old chart's listeners
+    old.replaceWith(canvas);
+    canvas.parentElement.hidden = charted.length === 0;
+    gpuChart = charted.length ? new TimeChart(canvas, {
+      series: charted.map((x, k) => ({ key: `gpu${k}`, label: x.g.name, color: GPU_COLORS[k] })),
+      max: 100, format: (v) => `${v.toFixed(0)}%`,
+    }) : null;
+  }
+  if (gpuChart && fresh) gpuChart.push(time, charted.map((x) => x.g.util));
+
+  // Headline: the GPU's load, or the busiest GPU when there are several.
+  const loads = gpus.map((g) => g.util).filter((u) => u != null);
+  const top = loads.length ? Math.max(...loads) : null;
+  $("gpuValue").innerHTML = top == null ? "—" : `${top.toFixed(0)}<small>%</small>`;
+  $("gpuLabel").textContent = top == null ? "load not reported"
+    : gpus.length > 1 ? "busiest GPU" : "utilization";
+  if (gpus.length === 1) {
+    const g = gpus[0];
+    $("gpuSummary").textContent = [g.cores ? `${g.cores} GPU cores` : "",
+      g.unified ? "unified memory" : g.memTotal ? `${fmtBytes(g.memTotal, 0)} VRAM` : ""]
+      .filter(Boolean).join(" · ") || g.vendor || "Graphics";
+  } else {
+    $("gpuSummary").textContent = `${gpus.length} GPUs`;
+  }
+
+  // One row per GPU; rows are reused so the bars animate.
+  const list = $("gpuList");
+  while (list.children.length > gpus.length) list.lastChild.remove();
+  gpus.forEach((g, i) => {
+    let li = list.children[i];
+    if (!li) {
+      li = document.createElement("li");
+      li.innerHTML = '<div class="gpu-top"><span class="gpu-name"></span><span class="chip"></span>' +
+        '<span class="pct"></span></div><div class="bar"><i></i></div>' +
+        '<div class="gpu-meta"><span></span><span></span></div>';
+      list.appendChild(li);
+    }
+    const ci = charted.findIndex((x) => x.i === i);
+    li.style.setProperty("--c", `var(${GPU_COLORS[ci >= 0 ? ci : 0]})`);
+    const name = li.querySelector(".gpu-name");
+    name.textContent = g.name;
+    name.title = g.name;
+    const chip = li.querySelector(".chip");
+    chip.textContent = g.vendor;
+    // Skip the chip when the name already says the vendor ("NVIDIA GeForce ...").
+    chip.hidden = !g.vendor || g.name.toLowerCase().startsWith(g.vendor.toLowerCase());
+    li.querySelector(".pct").textContent = g.util == null ? "n/a" : fmtPct(g.util);
+    li.querySelector(".pct").title = g.util == null ? "This driver doesn't report GPU load" : "";
+    li.querySelector(".bar > i").style.width = `${g.util ?? 0}%`;
+    const meta = li.querySelectorAll(".gpu-meta span");
+    meta[0].textContent = gpuMemText(g);
+    meta[1].textContent = [g.temp != null ? fmtTemp(g.temp) : "",
+                           g.cores && gpus.length > 1 ? `${g.cores} cores` : ""].filter(Boolean).join(" · ");
+  });
+}
+
+function renderDisks(disks) {
+  const list = $("diskList");
+  const total = disks.reduce((a, d) => a + d.total, 0);
+  const used = disks.reduce((a, d) => a + d.used, 0);
+  $("diskSummary").textContent = disks.length
+    ? `${fmtBytes(used)} of ${fmtBytes(total)} used` : "No volumes found";
+  // Reuse rows keyed by mount point so bar widths animate between samples.
+  const rows = new Map([...list.children].map((li) => [li.dataset.mount, li]));
+  const keep = new Set();
+  for (const d of disks) {
+    let li = rows.get(d.mount);
+    if (!li) {
+      li = document.createElement("li");
+      li.dataset.mount = d.mount;
+      li.innerHTML = '<div class="disk-top"><span class="disk-name"></span><span class="pct"></span></div>' +
+                     '<div class="bar"><i></i></div><div class="disk-meta"><span></span><span></span></div>';
+      list.appendChild(li);
+    }
+    keep.add(d.mount);
+    const pct = d.total ? (d.used / d.total) * 100 : 0;
+    const name = li.querySelector(".disk-name");
+    name.textContent = d.mount;
+    const fs = document.createElement("em");
+    fs.textContent = d.fs;
+    name.appendChild(fs);
+    li.querySelector(".pct").textContent = fmtPct(pct);
+    const bar = li.querySelector(".bar > i");
+    bar.style.width = `${pct}%`;
+    bar.className = level(pct);
+    const meta = li.querySelectorAll(".disk-meta span");
+    meta[0].textContent = `${fmtBytes(d.used)} used`;
+    meta[1].textContent = `${fmtBytes(d.free)} free of ${fmtBytes(d.total)}`;
+  }
+  for (const [mount, li] of rows) if (!keep.has(mount)) li.remove();
+}
+
+function renderProcs() {
+  const s = state.last;
+  if (!s) return;
+  const { key, asc } = state.sort;
+  const f = state.filter;
+  let procs = s.procs;
+  if (f) procs = procs.filter((p) => p.name.toLowerCase().includes(f) || String(p.pid).startsWith(f));
+  procs = [...procs].sort((a, b) => {
+    const r = key === "name" ? a.name.localeCompare(b.name) : a[key] - b[key];
+    return asc ? r : -r;
+  });
+
+  for (const th of document.querySelectorAll(".proc-table th")) {
+    th.classList.toggle("sorted", th.dataset.sort === key);
+    th.classList.toggle("asc", th.dataset.sort === key && asc);
+  }
+
+  const body = $("procBody");
+  // Rebuild rows in place, reusing existing <tr> elements.
+  while (body.children.length > procs.length) body.lastChild.remove();
+  procs.forEach((p, i) => {
+    let tr = body.children[i];
+    if (!tr) {
+      tr = document.createElement("tr");
+      tr.innerHTML = '<td class="col-name"></td><td class="num pid"></td>' +
+        '<td class="num"><div class="cpu-cell"><span class="mini"><i></i></span><b></b></div></td>' +
+        '<td class="num"></td>';
+      body.appendChild(tr);
+    }
+    const td = tr.children;
+    td[0].textContent = p.name;
+    td[0].title = p.name;
+    td[1].textContent = p.pid;
+    // Like `top`, 100% is one full core; the bar caps there.
+    tr.querySelector(".mini i").style.width = `${Math.min(100, p.cpu)}%`;
+    tr.querySelector("b").textContent = fmtPct(p.cpu, 1);
+    td[3].textContent = fmtBytes(p.mem);
+  });
+  $("procEmpty").hidden = procs.length > 0;
+
+  const hidden = s.procCount - s.procVisible;
+  $("procNote").textContent = `Top ${s.procs.length} of ${s.procVisible} readable` +
+    (hidden > 0 ? ` · ${hidden} owned by other users or protected` : "") +
+    " · CPU % per core";
+}
+
+// ------------------------------------------------------------ startup
+
+(async function start() {
+  updateStatus();
+  applyTheme();
+  requestAnimationFrame(() => requestAnimationFrame(() =>
+    document.documentElement.classList.remove("preload")));
+  if (!window.__LL_SETTINGS__) {
+    try {
+      Object.assign(state.settings, (await api.loadSettings()) || {});
+      applyTheme();
+    } catch (_) { /* defaults */ }
+  }
+  state.settings.tempUnit ??= localeTempUnit();
+  setSegmented("interval", state.settings.interval);
+  setSegmented("tempUnit", state.settings.tempUnit);
+  setSegmented("tray", state.settings.tray);
+  try {
+    const [info, app] = await Promise.all([api.systemInfo(), api.appInfo()]);
+    renderStatic(info, app);
+  } catch (err) {
+    console.error(err);
+  }
+  syncState();   // tells the sampler thread the interval; samples start arriving
+})();
+
+// ------------------------------------------------------------ mock backend
+
+function createMockBackend() {
+  // ?hybrid=0 previews a CPU whose cores are all alike.
+  const params = new URLSearchParams(location.search);
+  const kinds = params.get("hybrid") === "0" ? "" : "EEEEPPPPPPPPPP";
+  const cores = kinds.length || 8;
+  let t = 0, rx = 4e9, tx = 1.2e9;
+  const names = ["WindowServer", "kernel_task", "Code Helper (Renderer)", "Safari", "Mail",
+    "Spotlight", "loadline", "Finder", "Dock", "Music", "Terminal", "mds_stores",
+    "photoanalysisd", "Slack Helper", "docker", "zsh", "node", "cloudd", "bird", "nsurlsessiond"];
+  const procs = names.map((name, i) => ({ pid: 100 + i * 37, name, base: Math.random() * 30 }));
+  const wave = (k, a = 1) => (Math.sin(t / k) + 1) / 2 * a;
+  let settings = { theme: "system", interval: 1000 };
+  // ?gpus=0..3 previews the layout without a GPU or with several.
+  const gpuCount = Math.min(3, Number(params.get("gpus") ?? 1));
+  const mockGpus = [
+    { name: "Mock Discrete GPU", vendor: "NVIDIA", unified: false, cores: 0, memTotal: 12 * 2 ** 30, temp: 54 },
+    { name: "Mock Integrated GPU", vendor: "Intel", unified: true, cores: 0, memTotal: null, temp: null },
+    { name: "Mock Apple GPU", vendor: "Apple", unified: true, cores: 20, memTotal: null, temp: null },
+  ].slice(0, gpuCount);
+  let timer = null;
+  const mock = {
+    systemInfo: async () => ({
+      hostname: "preview.local", os: "Browser preview", kernel: "—", arch: "—",
+      cpuModel: "Mock CPU", logicalCores: cores, physicalCores: cores, totalMemory: 32 * 2 ** 30,
+      coreKinds: kinds,
+    }),
+    appInfo: async () => ({ name: "Loadline", version: "dev", nim: "—", platform: "web", tray: false }),
+    loadSettings: async () => settings,
+    saveSettings: async (s) => { settings = { ...s }; },
+    setNativeTheme: async () => null,
+    // Stands in for the sampler thread: pushes a mock sample every interval.
+    setUiState: async (st) => {
+      clearInterval(timer);
+      if (!st.paused) timer = setInterval(() => window.llOnSample(mock.sample()), st.interval);
+      return null;
+    },
+    sample: () => {
+      t++;
+      const coreVals = Array.from({ length: cores }, (_, i) =>
+        Math.min(100, Math.max(0, wave(5 + i, 60) + Math.random() * 25 - (i > 5 ? 20 : 0))));
+      const total = coreVals.reduce((a, b) => a + b, 0) / cores;
+      const freq = coreVals.map((v, i) => (v < 3 ? null
+        : kinds[i] === "E" ? 1020 + v * 15 : kinds[i] === "P" ? 1260 + v * 32 : 2400 + v * 20));
+      const avg = (xs) => { const a = xs.filter((x) => x != null); return a.length ? a.reduce((p, q) => p + q, 0) / a.length : null; };
+      const groups = [...new Set(kinds || " ")].map((k) => {
+        const idx = coreVals.map((_, i) => i).filter((i) => (kinds[i] || " ") === k);
+        return { kind: k.trim(), name: k === "E" ? "Efficiency" : k === "P" ? "Performance" : "Cores", cores: idx,
+                 load: avg(idx.map((i) => coreVals[i])), freq: avg(idx.map((i) => freq[i])) };
+      });
+      const dl = 2e5 + wave(7, 3e6) + Math.random() * 5e5, ul = 5e4 + wave(9, 6e5) + Math.random() * 1e5;
+      rx += dl; tx += ul;
+      const used = (14 + wave(30, 6) + Math.random()) * 2 ** 30;
+      return {
+        time: Date.now(), uptime: 86400 * 3 + 3600 * 5 + t, load: [2.1 + wave(10), 1.9, 1.7],
+        cpu: { total, user: total * 0.68, system: total * 0.32, idle: 100 - total, cores: coreVals,
+               groups, freq, freqAvg: avg(freq), temp: 44 + wave(12, 18) },
+        mem: { total: 32 * 2 ** 30, used, available: 32 * 2 ** 30 - used, swapTotal: 2 ** 31, swapUsed: 2 ** 29 },
+        disks: [
+          { mount: "/", fs: "apfs", total: 994e9, used: 612e9, free: 382e9 },
+          { mount: "/Volumes/Backup", fs: "exfat", total: 2e12, used: 1.82e12, free: 0.18e12 },
+        ],
+        net: { rxRate: dl, txRate: ul, rxTotal: rx, txTotal: tx },
+        gpus: mockGpus.map((g, i) => ({ ...g,
+          // The integrated mock GPU's driver "doesn't report" load or memory.
+          util: g.vendor === "Intel" ? null : Math.min(100, wave(6 + i * 3, 80) + Math.random() * 10),
+          memUsed: g.vendor === "Intel" ? null : (3 + wave(20, 2)) * 2 ** 30,
+          temp: g.temp == null ? null : g.temp + wave(15, 12) })),
+        procs: procs.map((p) => ({ pid: p.pid, name: p.name,
+          cpu: Math.max(0, p.base * Math.random() * 2), mem: (p.base + 1) * 4e7 })),
+        procCount: 512, procVisible: 388,
+      };
+    },
+  };
+  return mock;
+}

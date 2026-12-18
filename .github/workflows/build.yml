@@ -1,0 +1,106 @@
+name: build
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: Linux,   os: ubuntu-24.04 }
+          - { name: macOS,   os: macos-15 }
+          - { name: Windows, os: windows-2025 }
+
+    steps:
+      - uses: actions/checkout@v7
+
+      # Installs the Nim version pinned in mise.toml (official nim-lang.org builds).
+      - uses: jdx/mise-action@v5
+
+      - name: Install GTK and WebKitGTK
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libgtk-3-dev libwebkit2gtk-4.1-dev xvfb
+
+      # Nim's Windows build has no C compiler: use the runner's MinGW-w64 GCC
+      # if there is one, otherwise the MinGW build nim-lang.org publishes.
+      - name: Ensure MinGW-w64 GCC
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          if (-not (Get-Command x86_64-w64-mingw32-gcc, gcc -ErrorAction SilentlyContinue)) {
+            Invoke-WebRequest https://nim-lang.org/download/mingw64.7z -OutFile mingw64.7z
+            7z x mingw64.7z -oC:\nim-mingw | Out-Null
+            "C:\nim-mingw\mingw64\bin" | Out-File -FilePath $env:GITHUB_PATH -Append
+            & C:\nim-mingw\mingw64\bin\gcc.exe --version
+          } else {
+            gcc --version
+          }
+
+      - name: Fetch WebView2 SDK header
+        if: runner.os == 'Windows'
+        run: nimble webview2
+
+      - name: Unit tests
+        run: nimble test
+
+      - name: Build release binary
+        if: runner.os != 'macOS'
+        run: nimble release
+
+      - name: Build universal app bundle
+        if: runner.os == 'macOS'
+        run: |
+          nimble bundle
+          ditto -c -k --keepParent "dist/Loadline.app" dist/Loadline-macOS.zip
+
+      - name: Smoke test (headless snapshot)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          bin=build/loadline
+          [ "$RUNNER_OS" = macOS ] && bin="dist/Loadline.app/Contents/MacOS/Loadline"
+          "$bin" --dump | head -20
+
+      - name: TypeScript API types are up to date
+        if: runner.os == 'Linux'
+        run: |
+          ./build/loadline --api-types | diff -u src/ui/api.d.ts - \
+            || { echo "::error::src/ui/api.d.ts is stale: run 'just api-types'"; exit 1; }
+
+      - name: Smoke test (window opens under Xvfb)
+        if: runner.os == 'Linux'
+        run: |
+          # Still running after 5 s means the window and web view came up.
+          set +e
+          xvfb-run -a timeout 5 ./build/loadline
+          code=$?
+          [ $code -eq 124 ] || { echo "app exited early with $code"; exit 1; }
+
+      - name: Package
+        shell: bash
+        run: |
+          mkdir -p dist
+          case "$RUNNER_OS" in
+            Linux)   tar -czf dist/Loadline-linux-x86_64.tar.gz -C build loadline ;;
+            Windows) 7z a dist/Loadline-windows-x86_64.zip ./build/loadline.exe ;;
+          esac
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: Loadline-${{ matrix.name }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error

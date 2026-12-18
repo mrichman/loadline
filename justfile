@@ -1,0 +1,96 @@
+# Loadline task runner. `just` lists the recipes.
+# The build logic lives in loadline.nimble; these recipes wrap it and add
+# development helpers.
+
+set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+
+# List recipes
+default:
+    @just --list --unsorted
+
+# Debug build with the web inspector enabled, then run it
+dev:
+    nimble dev
+
+# Optimized binary in build/
+release:
+    nimble release
+
+# Build an optimized binary and run it
+run: release
+    ./build/loadline
+
+# Unit tests for the system-stats backend (no window needed)
+test:
+    nimble test
+
+# Print one JSON snapshot of the system stats and exit
+dump:
+    nimble dump
+
+# Type-check the stats backend for macOS, Linux and Windows from this machine
+check:
+    nim check --hints:off --os:macosx tests/tsysinfo.nim
+    nim check --hints:off --os:linux tests/tsysinfo.nim
+    nim check --hints:off --os:windows tests/tsysinfo.nim
+    nim check --hints:off src/loadline.nim
+
+# Regenerate src/ui/api.d.ts from the {.api.}/{.jsEvent.} procs
+[unix]
+api-types: release
+    ./build/loadline --api-types > src/ui/api.d.ts
+
+# Fail if src/ui/api.d.ts is out of date with the Nim procs
+[unix]
+api-types-check: release
+    ./build/loadline --api-types | diff -u src/ui/api.d.ts - || (echo "src/ui/api.d.ts is stale: run 'just api-types'" >&2; exit 1)
+
+# Roughly what CI runs: type-check, tests, release build, headless smoke test
+[unix]
+ci: check test release api-types-check
+    ./build/loadline --dump
+
+# macOS: universal (arm64 + x86_64) "Loadline.app" in dist/
+[macos]
+bundle:
+    nimble bundle
+
+# macOS: build the app bundle and open it
+[macos]
+open: bundle
+    open "dist/Loadline.app"
+
+# macOS: zip the app bundle for sharing (dist/Loadline-macOS.zip)
+[macos]
+zip: bundle
+    ditto -c -k --keepParent "dist/Loadline.app" dist/Loadline-macOS.zip
+
+# Windows (or cross-compiling): download WebView2.h into vendor/webview2/
+webview2:
+    nimble webview2
+
+# Serve src/ui with mock data for UI work in a normal browser
+[unix]
+preview port="8000":
+    @echo "http://127.0.0.1:{{ port }}/  (Ctrl-C to stop)"
+    cd src/ui && python3 -m http.server {{ port }} --bind 127.0.0.1
+
+# Serve src/ui with mock data for UI work in a normal browser
+[windows]
+preview port="8000":
+    Write-Host "http://127.0.0.1:{{ port }}/  (Ctrl-C to stop)"
+    Set-Location src/ui; python -m http.server {{ port }} --bind 127.0.0.1
+
+# Regenerate assets/icon.svg, icon.png, icon.ico and (on macOS) AppIcon.icns
+icon:
+    uv run tools/make_icon.py
+
+# Remove build output
+[unix]
+clean:
+    rm -rf build dist
+
+# Remove build output
+[windows]
+clean:
+    Remove-Item -Recurse -Force -ErrorAction SilentlyContinue build, dist

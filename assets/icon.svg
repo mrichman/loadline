@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 1024 1024">
+  <title>Loadline</title>
+  <defs>
+    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#818cf8"/>
+      <stop offset="1" stop-color="#6d28d9"/>
+    </linearGradient>
+    <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
+      <feGaussianBlur stdDeviation="18"/>
+    </filter>
+  </defs>
+  <rect x="100" y="112" width="824" height="824" rx="185"
+        fill="#000" fill-opacity="0.353" filter="url(#shadow)"/>
+  <rect x="100" y="100" width="824" height="824" rx="185" fill="url(#body)"/>
+  <polyline points="228.75,563.5 357.5,563.5 434.75,357.5 537.75,692.25 615,460.5 666.5,563.5 795.25,563.5" fill="none" stroke="#fff" stroke-width="61.8"
+            stroke-linecap="round" stroke-linejoin="round"/>
+</svg>
