@@ -98,29 +98,38 @@ def hex_color(rgb) -> str:
     return "#" + "".join(f"{v:02x}" for v in rgb)
 
 
-def svg(display_size: int = 128) -> str:
-    """The icon as SVG on the same 1024 px grid. `display_size` is its default
-    rendered size (e.g. in the README); the viewBox keeps it sharp at any size."""
+def svg_parts() -> tuple[str, str]:
+    """The icon's SVG <defs> content and its shapes, on the 1024 px grid.
+    Shared with tools/make_lockup.py so the lockup always matches the icon."""
     inset, body, radius = INSET // SS, BODY // SS, RADIUS // SS
     scale = body / 32
     points = " ".join(f"{inset + x * scale:g},{inset + y * scale:g}" for x, y in PULSE)
-    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{display_size}" height="{display_size}" viewBox="0 0 1024 1024">
-  <title>Loadline</title>
-  <defs>
-    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
+    defs = f"""    <linearGradient id="body" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="{hex_color(TOP)}"/>
       <stop offset="1" stop-color="{hex_color(BOTTOM)}"/>
     </linearGradient>
     <filter id="shadow" x="-10%" y="-10%" width="120%" height="125%">
       <feGaussianBlur stdDeviation="{SHADOW_BLUR}"/>
     </filter>
-  </defs>
-  <rect x="{inset}" y="{inset + SHADOW_OFFSET}" width="{body}" height="{body}" rx="{radius}"
+"""
+    shapes = f"""  <rect x="{inset}" y="{inset + SHADOW_OFFSET}" width="{body}" height="{body}" rx="{radius}"
         fill="#000" fill-opacity="{SHADOW_ALPHA / 255:.3f}" filter="url(#shadow)"/>
   <rect x="{inset}" y="{inset}" width="{body}" height="{body}" rx="{radius}" fill="url(#body)"/>
   <polyline points="{points}" fill="none" stroke="#fff" stroke-width="{2.4 * scale:g}"
             stroke-linecap="round" stroke-linejoin="round"/>
-</svg>
+"""
+    return defs, shapes
+
+
+def svg(display_size: int = 128) -> str:
+    """The icon as SVG on the same 1024 px grid. `display_size` is its default
+    rendered size (e.g. in the README); the viewBox keeps it sharp at any size."""
+    defs, shapes = svg_parts()
+    return f"""<svg xmlns="http://www.w3.org/2000/svg" width="{display_size}" height="{display_size}" viewBox="0 0 1024 1024">
+  <title>Loadline</title>
+  <defs>
+{defs}  </defs>
+{shapes}</svg>
 """
 
 

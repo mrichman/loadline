@@ -1,22 +1,36 @@
-# Loadline
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="assets/lockup-dark.svg">
+  <img alt="Loadline" src="assets/lockup.svg">
+</picture>
+
+[![build](https://github.com/mrichman/loadline/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/mrichman/loadline/actions/workflows/build.yml)
+[![Nim ≥ 2.2](https://img.shields.io/badge/Nim-%E2%89%A5%202.2-FFE953?logo=nim&logoColor=black)](https://nim-lang.org)
+[![Platforms: macOS, Windows, Linux](https://img.shields.io/badge/platforms-macOS%20%7C%20Windows%20%7C%20Linux-informational)](#building)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue)](LICENSE)
 
 A cross-platform desktop system monitor written in [Nim](https://nim-lang.org).
 It shows live CPU (total, per core and per core type), GPU, memory, network,
 storage and process data in a modern dashboard with light and dark themes and
 native menus.
 
-![Loadline icon](assets/icon.svg)
+![Loadline on an Apple M4 Pro under load: the CPU chart and core bars climb to
+about 80%, the GPU chart swings between 50% and 95%, and load generators lead
+the process list](docs/demo.webp)
+
+_Real readings from an Apple M4 Pro MacBook Pro while synthetic CPU, GPU,
+memory and disk load ran, played back at 10× speed. The process list shows
+only macOS's own processes and the load generators._
 
 The app is a single native executable of about 1 MB. Nim reads the system
 statistics through each OS's own APIs. The UI is HTML/CSS/JS rendered by the
 web view that ships with the OS, so there's no bundled browser engine, no
 local web server and no Node.js.
 
-| | Web view | System stats from | GPU stats from |
-| --- | --- | --- | --- |
-| **macOS** 11+ | WKWebView (WebKit) | Mach host statistics, `sysctl`, `getmntinfo`, libproc | IOKit `IOAccelerator` |
-| **Windows** 10/11 | Edge WebView2 | `GetSystemTimes`, `NtQuerySystemInformation`, Toolhelp, PSAPI, IP Helper | DXGI + the "GPU Engine" performance counters |
-| **Linux** | WebKitGTK | `/proc`, `statvfs` | DRM sysfs (AMD), NVML (NVIDIA) |
+|                   | Web view           | System stats from                                                        | GPU stats from                               |
+| ----------------- | ------------------ | ------------------------------------------------------------------------ | -------------------------------------------- |
+| **macOS** 11+     | WKWebView (WebKit) | Mach host statistics, `sysctl`, `getmntinfo`, libproc                    | IOKit `IOAccelerator`                        |
+| **Windows** 10/11 | Edge WebView2      | `GetSystemTimes`, `NtQuerySystemInformation`, Toolhelp, PSAPI, IP Helper | DXGI + the "GPU Engine" performance counters |
+| **Linux**         | WebKitGTK          | `/proc`, `statvfs`                                                       | DRM sysfs (AMD), NVML (NVIDIA)               |
 
 ## Features
 
@@ -39,7 +53,8 @@ local web server and no Node.js.
   memory and disk I/O, as a list or a parent/child tree
 - Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
   toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
-- Light, dark or system theme. The native title bar matches the chosen theme on all three OSes.
+- Light, dark or system theme. The native title bar matches the chosen theme on all three OSes
+  (light theme below).
 - Refresh interval of 0.5 s, 1 s, 2 s or 5 s; pause with `Space`
 - Native menu bar on each OS (see [Menus](#menus)) and a Settings sheet (`⌘,` / `Ctrl+,`)
 - Optional menu bar / tray icon with the CPU load and a one-glance summary; with it
@@ -48,18 +63,21 @@ local web server and no Node.js.
   Prometheus metrics over HTTP (`--serve`); see [Terminal and server modes](#terminal-and-server-modes)
 - Settings saved to `~/Library/Application Support/Loadline` on macOS, `%APPDATA%\Loadline` on Windows, `~/.config/Loadline` on Linux
 
+![Loadline in the light theme at peak load: CPU 80%, GPU 82%, three cpu-burn
+processes at the top of the process list](docs/screenshot-light.png)
+
 ## Building
 
 You need Nim 2.2 or later. This repo pins 2.4.4 in `mise.toml`, so with
 [mise](https://mise.jdx.dev) you can run `mise install`. You also need a C/C++
 compiler and the platform's web view SDK:
 
-| OS | Prerequisites |
-| --- | --- |
-| macOS | Xcode Command Line Tools (`xcode-select --install`) |
-| Linux (Debian/Ubuntu) | `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev` |
-| Linux (Fedora) | `sudo dnf install gcc-c++ pkgconf gtk3-devel webkit2gtk4.1-devel` |
-| Windows | MinGW-w64 GCC on `PATH`, then `nimble webview2` once to download Microsoft's `WebView2.h` |
+| OS                    | Prerequisites                                                                             |
+| --------------------- | ----------------------------------------------------------------------------------------- |
+| macOS                 | Xcode Command Line Tools (`xcode-select --install`)                                       |
+| Linux (Debian/Ubuntu) | `sudo apt install build-essential pkg-config libgtk-3-dev libwebkit2gtk-4.1-dev`          |
+| Linux (Fedora)        | `sudo dnf install gcc-c++ pkgconf gtk3-devel webkit2gtk4.1-devel`                         |
+| Windows               | MinGW-w64 GCC on `PATH`, then `nimble webview2` once to download Microsoft's `WebView2.h` |
 
 The build picks WebKitGTK 4.1, 4.0 or 6.0 (GTK 4), whichever `pkg-config` finds.
 Windows 10 and 11 already include the WebView2 runtime.
@@ -135,9 +153,12 @@ tests/tmetrics.nim          Prometheus output: names, units, escaping, well-form
 tests/ttuiview.nim          terminal frames fit every terminal size
 tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
-assets/                     icon (svg/png/ico/icns), Info.plist template, Windows manifest
+assets/                     icon (svg/png/ico/icns), logo lockup (lockup.svg, lockup-dark.svg),
+                            Info.plist template, Windows manifest
+docs/                       README images: animated demo (WebP) and light-theme screenshot
 BACKLOG.md                  what's next, with stable item numbers
 tools/make_icon.py          regenerates the icons: `uv run tools/make_icon.py`
+tools/make_lockup.py        regenerates the lockups from the icon and Inter SemiBold (OFL)
 ```
 
 ### How Nim and the UI talk
@@ -189,12 +210,12 @@ reads **Preview data**.
 
 ### CPU details
 
-| | Core types | Clock speed | Temperature |
-| --- | --- | --- | --- |
-| macOS, Apple Silicon | `IODeviceTree` cluster type | IOReport core performance states × the DVFS frequency tables | CPU die sensors (`PMU tdie*`) via IOHID |
-| macOS, Intel | n/a | no | no |
-| Windows | `GetLogicalProcessorInformationEx` efficiency class | base clock × "% Processor Performance" (as Task Manager does) | no (needs admin/WMI) |
-| Linux | `/sys/devices/cpu_core` + `cpu_atom` (Intel), `cpu_capacity` (ARM) | cpufreq `scaling_cur_freq` | hwmon `coretemp` / `k10temp`, or a CPU thermal zone |
+|                      | Core types                                                         | Clock speed                                                   | Temperature                                         |
+| -------------------- | ------------------------------------------------------------------ | ------------------------------------------------------------- | --------------------------------------------------- |
+| macOS, Apple Silicon | `IODeviceTree` cluster type                                        | IOReport core performance states × the DVFS frequency tables  | CPU die sensors (`PMU tdie*`) via IOHID             |
+| macOS, Intel         | n/a                                                                | no                                                            | no                                                  |
+| Windows              | `GetLogicalProcessorInformationEx` efficiency class                | base clock × "% Processor Performance" (as Task Manager does) | no (needs admin/WMI)                                |
+| Linux                | `/sys/devices/cpu_core` + `cpu_atom` (Intel), `cpu_capacity` (ARM) | cpufreq `scaling_cur_freq`                                    | hwmon `coretemp` / `k10temp`, or a CPU thermal zone |
 
 Clock speed is the average over cores that were running during the last
 interval; cores that slept the whole time are left out, so an idle cluster
@@ -204,11 +225,11 @@ IOReport and IOHID, private but long-stable frameworks that need no root.
 
 ### Menus
 
-| | Menus | About |
-| --- | --- | --- |
-| macOS | *Loadline* (About, Settings… `⌘,`, Services, Hide, Quit `⌘Q`), Edit, View, Window | standard About panel |
-| Windows | File (Settings…, Exit), View, Help | message box |
-| Linux (GTK 3) | File (Preferences… `Ctrl+,`, Quit `Ctrl+Q`), View, Help | `GtkAboutDialog` |
+|               | Menus                                                                             | About                |
+| ------------- | --------------------------------------------------------------------------------- | -------------------- |
+| macOS         | _Loadline_ (About, Settings… `⌘,`, Services, Hide, Quit `⌘Q`), Edit, View, Window | standard About panel |
+| Windows       | File (Settings…, Exit), View, Help                                                | message box          |
+| Linux (GTK 3) | File (Preferences… `Ctrl+,`, Quit `Ctrl+Q`), View, Help                           | `GtkAboutDialog`     |
 
 View has Pause Updates, Appearance (System / Light / Dark) and Refresh Every,
 with check marks kept in step with the in-window controls. The macOS Edit menu
@@ -291,11 +312,11 @@ loadline --serve:0.0.0.0:9100    # reachable from other machines
 loadline --serve:9200 --interval:15000
 ```
 
-| Path | Returns |
-| --- | --- |
-| `/metrics` | Prometheus text format |
+| Path            | Returns                                         |
+| --------------- | ----------------------------------------------- |
+| `/metrics`      | Prometheus text format                          |
 | `/api/snapshot` | the latest sample as JSON, the same as `--dump` |
-| `/` | a short index |
+| `/`             | a short index                                   |
 
 It listens on loopback unless you give it an address. It samples on a timer
 (every 5 s by default), not once per request, so the rates cover a fixed
@@ -328,11 +349,11 @@ Settings → **Show in menu bar** (macOS) / **system tray** (Windows) / **panel*
 clock, temperature), memory, GPU, network and load average, plus Show, Pause
 and Quit. While it is on, closing the window only hides it.
 
-| | How | Notes |
-| --- | --- | --- |
-| macOS | `NSStatusItem` with the load as text | The app leaves the Dock while its window is closed, like other menu bar monitors |
-| Windows | `Shell_NotifyIconW` | CPU and memory in the tooltip; click to show the window |
-| Linux | AppIndicator, loaded at run time | Needs `libayatana-appindicator3-1` (the setting is hidden without it); GNOME needs the AppIndicator extension |
+|         | How                                  | Notes                                                                                                         |
+| ------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
+| macOS   | `NSStatusItem` with the load as text | The app leaves the Dock while its window is closed, like other menu bar monitors                              |
+| Windows | `Shell_NotifyIconW`                  | CPU and memory in the tooltip; click to show the window                                                       |
+| Linux   | AppIndicator, loaded at run time     | Needs `libayatana-appindicator3-1` (the setting is hidden without it); GNOME needs the AppIndicator extension |
 
 ### Windows resources
 
@@ -343,14 +364,14 @@ manifest (per-monitor DPI awareness v2, Common Controls 6, UTF-8 code page).
 
 ### GPU support
 
-| | Load | Memory | Temperature |
-| --- | --- | --- | --- |
-| Apple Silicon | yes | unified memory in use | no |
-| Intel Mac with AMD/Intel GPU | yes | VRAM in use / total | no |
-| Windows, any vendor | yes (busiest engine, like Task Manager) | dedicated (or shared for integrated GPUs) | no |
-| Linux, AMD (amdgpu) | yes | VRAM in use / total | yes |
-| Linux, NVIDIA (proprietary driver) | yes, via NVML | VRAM in use / total | yes |
-| Linux, Intel (i915/xe) | no, shown as "n/a" | no | if hwmon has it |
+|                                    | Load                                    | Memory                                    | Temperature     |
+| ---------------------------------- | --------------------------------------- | ----------------------------------------- | --------------- |
+| Apple Silicon                      | yes                                     | unified memory in use                     | no              |
+| Intel Mac with AMD/Intel GPU       | yes                                     | VRAM in use / total                       | no              |
+| Windows, any vendor                | yes (busiest engine, like Task Manager) | dedicated (or shared for integrated GPUs) | no              |
+| Linux, AMD (amdgpu)                | yes                                     | VRAM in use / total                       | yes             |
+| Linux, NVIDIA (proprietary driver) | yes, via NVML                           | VRAM in use / total                       | yes             |
+| Linux, Intel (i915/xe)             | no, shown as "n/a"                      | no                                        | if hwmon has it |
 
 On Linux, GPU names come from the `pci.ids` database (package `hwdata` or
 `pciutils`), and NVML (`libnvidia-ml.so.1`, installed with the NVIDIA driver)
