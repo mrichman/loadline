@@ -65,13 +65,29 @@ jobs:
           nimble bundle
           ditto -c -k --keepParent "dist/Loadline.app" dist/Loadline-macOS.zip
 
-      - name: Smoke test (headless snapshot)
-        if: runner.os != 'Windows'
+      - name: Smoke test (snapshot and metrics server, no window)
         shell: bash
         run: |
-          bin=build/loadline
-          [ "$RUNNER_OS" = macOS ] && bin="dist/Loadline.app/Contents/MacOS/Loadline"
-          "$bin" --dump | head -20
+          case "$RUNNER_OS" in
+            macOS)   bin="dist/Loadline.app/Contents/MacOS/Loadline" ;;
+            Windows) bin=build/loadline-cli.exe ;;
+            *)       bin=build/loadline ;;
+          esac
+          "$bin" --dump > dump.json
+          head -c 600 dump.json; echo
+          "$bin" --serve:127.0.0.1:19100 --interval:500 &
+          server=$!
+          for i in $(seq 1 40); do
+            curl -sf http://127.0.0.1:19100/metrics > metrics.txt && break
+            sleep 0.5
+          done
+          kill $server || true
+          grep -E '^loadline_(build_info|cpu_usage_ratio|memory_used_bytes)' metrics.txt \
+            || { echo "::error::no metrics from --serve"; exit 1; }
+
+      - name: Metrics pass promtool
+        if: runner.os == 'Linux'
+        run: docker run --rm -i --entrypoint promtool prom/prometheus check metrics < metrics.txt
 
       - name: TypeScript API types are up to date
         if: runner.os == 'Linux'
@@ -94,7 +110,7 @@ jobs:
           mkdir -p dist
           case "$RUNNER_OS" in
             Linux)   tar -czf dist/Loadline-linux-x86_64.tar.gz -C build loadline ;;
-            Windows) 7z a dist/Loadline-windows-x86_64.zip ./build/loadline.exe ;;
+            Windows) 7z a dist/Loadline-windows-x86_64.zip ./build/loadline.exe ./build/loadline-cli.exe ;;
           esac
 
       - uses: actions/upload-artifact@v7

@@ -41,6 +41,8 @@ local web server and no Node.js.
 - Native menu bar on each OS (see [Menus](#menus)) and a Settings sheet (`⌘,` / `Ctrl+,`)
 - Optional menu bar / tray icon with the CPU load and a one-glance summary; with it
   on, closing the window keeps Loadline running (see [Menu bar and tray](#menu-bar-and-tray))
+- Two windowless modes from the same binary: a terminal dashboard (`--tui`) and
+  Prometheus metrics over HTTP (`--serve`); see [Terminal and server modes](#terminal-and-server-modes)
 - Settings saved to `~/Library/Application Support/Loadline` on macOS, `%APPDATA%\Loadline` on Windows, `~/.config/Loadline` on Linux
 
 ## Building
@@ -67,7 +69,10 @@ nimble dump      # print one JSON snapshot of the stats and exit
 nimble bundle    # macOS: universal (arm64 + x86_64) "Loadline.app" in dist/
 ```
 
-The binary also accepts `--debug`, `--dump`, `--api-types`, `--version` and `--help`.
+The binary also accepts `--tui`, `--serve`, `--interval`, `--debug`, `--dump`,
+`--api-types`, `--version` and `--help`. On Windows the release build makes two
+exes from the same code: `loadline.exe` (the window) and `loadline-cli.exe`
+(console program, for `--tui`, `--serve` and `--dump`).
 
 If you have [just](https://just.systems), the `justfile` wraps these tasks and
 adds a few helpers. Run `just` to list them all:
@@ -76,6 +81,8 @@ adds a few helpers. Run `just` to list them all:
 just check       # type-check the stats backend for macOS, Linux and Windows
 just ci          # check + test + release build + api.d.ts check + headless smoke test
 just api-types   # regenerate src/ui/api.d.ts after changing an {.api.} proc
+just tui         # terminal dashboard
+just serve       # Prometheus metrics at http://127.0.0.1:9100/metrics
 just open        # macOS: build the .app and open it
 just preview     # serve src/ui with mock data at http://127.0.0.1:8000
 just icon        # regenerate the app icons
@@ -105,6 +112,8 @@ src/
     nativetheme.nim         matches the native title bar to the app theme
     menu.nim                native menu bar (About, Settings, Quit, View options)
     tray.nim  traytext.nim  menu bar / tray icon and its text
+    tui.nim  tuiview.nim    terminal dashboard: terminal I/O, and the frames it draws
+    serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     winres.nim              Windows: icon, manifest and version info compiled into the .exe
     native/                 menu_*.{m,c} and tray_*.{m,c} for macOS, GTK and Win32
     platform/
@@ -117,6 +126,8 @@ src/
     api.d.ts                generated TypeScript types of the Nim ⇄ page API (do not edit)
 tests/tsysinfo.nim          backend sanity tests (run in CI on all three OSes)
 tests/ttraytext.nim         tray text formatting
+tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
+tests/ttuiview.nim          terminal frames fit every terminal size
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
 assets/                     icon (svg/png/ico/icns), Info.plist template, Windows manifest
 BACKLOG.md                  what's next, with stable item numbers
@@ -198,6 +209,77 @@ with check marks kept in step with the in-window controls. The macOS Edit menu
 is what makes copy, paste and select-all work in the process filter. The
 native code is in `src/loadline/native/`. With GTK 4 the window has no menu
 bar.
+
+### Terminal and server modes
+
+The sampler doesn't depend on the window, so the same binary has two more
+front ends. Neither needs a display, so both work over SSH and on servers.
+
+`loadline --tui` is a terminal dashboard:
+
+```text
+Loadline 1.0.0 · studio.local · macOS 15.7 · up 3d 4h 12m                      ● Live 1s
+
+CPU   13% ███▎░░░░░░░░░░░░░░░░░░░░░  user 8.9%  system 3.8%
+          2.09 GHz · 39 °C · load 2.46 3.16 3.73
+          E ▄▃▃▂ 35% 2.14 GHz   P ▁▁▁▁▁▁▁▁▁▁ 4% 2.06 GHz
+          ▂▂▂▂▂▂▂▂▂▂▂▂▂▁▁▁▁▁▁▁▁▁▁▁▁  history
+MEM   71% █████████████████▊░░░░░░░  34.2 GB of 48.0 GB · swap 1.6 GB of 3.0 GB
+GPU   21% █████▎░░░░░░░░░░░░░░░░░░░  Apple M4 Pro GPU · 1.3 GB
+NET  ↓ 22.5 KB/s   ↑ 3.0 KB/s
+          ▂▁▁▁▁▁▃▄▅▆▇  ▅▅▅▅▄▄▃▃▂▂▁  history
+DISK  50% ████████████▋░░░░░░░░░░░░  / · 935 GB of 1.8 TB
+
+    PID  NAME                                                          CPU %     MEMORY
+    100  WindowServer                                                    9.8     339 MB
+    831  kernel_task                                                     6.1     2.0 GB
+```
+
+- **Keys:** `q` quits, `Space` pauses, `+` / `-` change the interval, `s`
+  sorts processes by CPU or memory, and `t` switches °C / °F.
+- **Layout:** it fills the terminal and follows resizes. On a short terminal it
+  drops the history lines first.
+- **Settings:** it uses the window's saved interval and temperature unit.
+  `NO_COLOR` turns colors off.
+- **No dependencies:** it's plain ANSI escape codes, so no curses library is needed.
+
+`loadline --serve` serves metrics for Prometheus:
+
+```sh
+loadline --serve                 # http://127.0.0.1:9100/metrics
+loadline --serve:0.0.0.0:9100    # reachable from other machines
+loadline --serve:9200 --interval:15000
+```
+
+| Path | Returns |
+| --- | --- |
+| `/metrics` | Prometheus text format |
+| `/api/snapshot` | the latest sample as JSON, the same as `--dump` |
+| `/` | a short index |
+
+It listens on loopback unless you give it an address. It samples on a timer
+(every 5 s by default), not once per request, so the rates cover a fixed
+interval and several scrapers don't skew each other.
+
+Metric names follow Prometheus conventions:
+
+- base units: `loadline_cpu_frequency_hertz`, `loadline_cpu_temperature_celsius`,
+  `loadline_memory_used_bytes`;
+- shares as 0–1 ratios: `loadline_cpu_usage_ratio{mode}`,
+  `loadline_cpu_core_usage_ratio{cpu,kind}`, `loadline_gpu_usage_ratio`;
+- `_total` counters for network bytes, so `rate()` works on them.
+
+Readings the OS doesn't provide are left out rather than reported as 0.
+`loadline_sample_duration_seconds` reports Loadline's own cost per sample.
+CI checks the output with Prometheus's `promtool check metrics`. A scrape
+config:
+
+```yaml
+scrape_configs:
+  - job_name: loadline
+    static_configs:
+      - targets: ["127.0.0.1:9100"]
+```
 
 ### Menu bar and tray
 

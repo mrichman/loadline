@@ -11,12 +11,17 @@
 ## * Nim → page: procs marked `{.jsEvent.}`, which call `window.<name>()`
 ##
 ## A worker thread (`loadline/sampling.nim`) takes the samples and pushes each
-## one to the page with `llOnSample`, and to the tray icon when that is on. `src/ui/api.d.ts` holds the TypeScript
-## types generated from these procs (`loadline --api-types`).
+## one to the page with `llOnSample`, and to the tray icon when that is on.
+## `src/ui/api.d.ts` holds the TypeScript types generated from these procs
+## (`loadline --api-types`).
+##
+## The same sampler also feeds two windowless front ends: `--tui`, a terminal
+## dashboard (`loadline/tui.nim`), and `--serve`, Prometheus metrics over HTTP
+## (`loadline/serve.nim`).
 
 import std/[os, parseopt, strutils]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, winres]
+                traytext, winres, tui, serve]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -184,21 +189,86 @@ proc runApp(debug: bool) =
   stopSampler()
   removeTray()
 
+const usage = AppName & " " & AppVersion & " - " & AppDescription & """
+
+
+Usage: loadline [options]
+
+  (no options)      open the window
+  --tui             terminal dashboard (q quits)
+  --serve[:ADDR]    Prometheus metrics at http://ADDR/metrics; ADDR is a port
+                    or host:port, default 127.0.0.1:9100
+  --interval:MS     sampling interval for --tui and --serve
+                    (default: the window's setting for --tui, 5000 for --serve)
+  --dump            print one JSON snapshot and exit
+  --debug           open the window with the web inspector enabled
+  --api-types       print the TypeScript types of the Nim ⇄ page API
+  --version         print the version
+"""
+
+proc defaultFahrenheit(): bool =
+  ## For --tui when no unit was saved: °F where the locale's country uses it.
+  for v in ["LC_ALL", "LC_MEASUREMENT", "LANG"]:
+    let loc = getEnv(v)
+    if loc.len > 0:
+      return loc.startsWith("en_US") or loc.startsWith("en_LR") or loc.startsWith("my_MM")
+  false
+
+when defined(windows) and appType == "gui":
+  # The release exe is a GUI program, which has no console: output from the
+  # command-line flags would go nowhere. Attach to the terminal it was started
+  # from, if any. --tui needs the console to itself, so it lives in
+  # loadline-cli.exe (the same program built as a console app).
+  proc AttachConsole(pid: int32): int32 {.stdcall, dynlib: "kernel32", importc.}
+  proc useParentConsole() =
+    if AttachConsole(-1) != 0:   # ATTACH_PARENT_PROCESS
+      discard reopen(stdout, "CONOUT$", fmWrite)
+      discard reopen(stderr, "CONOUT$", fmWrite)
+else:
+  proc useParentConsole() = discard
+
 when isMainModule:
-  var debug = false
+  var
+    debug = false
+    mode = ""
+    serveAt = ""
+    interval = 0
   for kind, key, val in getopt():
     case key
-    of "dump": dump(); quit 0
+    of "dump", "tui", "api-types", "version", "v", "help", "h": mode = key
+    of "serve":
+      mode = "serve"
+      serveAt = val
+    of "interval":
+      interval = (try: parseInt(val) except ValueError: -1)
+      if interval notin 100 .. 3_600_000:
+        useParentConsole()
+        stderr.writeLine "--interval wants milliseconds between 100 and 3600000"
+        quit 1
     of "debug": debug = true
-    of "version", "v": echo AppName, " ", AppVersion; quit 0
-    of "api-types": stdout.write apiTypes; quit 0
-    of "help", "h":
-      echo AppName, " ", AppVersion, "\n\nUsage: loadline [--debug] [--dump] [--api-types] [--version]\n",
-           "  --debug      enable the web inspector\n",
-           "  --dump       print one JSON snapshot and exit (no window)\n",
-           "  --api-types  print the TypeScript types of the Nim ⇄ page API"
-      quit 0
     else:
-      stderr.writeLine "unknown option: ", key
+      useParentConsole()
+      stderr.writeLine "unknown option: ", key, " (try --help)"
       quit 1
-  runApp(debug)
+  if mode.len > 0: useParentConsole()
+  case mode
+  of "": runApp(debug)
+  of "dump": dump()
+  of "api-types": stdout.write apiTypes
+  of "version", "v": echo AppName, " ", AppVersion
+  of "help", "h": stdout.write usage
+  of "tui":
+    when defined(windows) and appType == "gui":
+      stderr.writeLine "On Windows, run the terminal dashboard with: loadline-cli --tui"
+      quit 1
+    else:
+      let settings = loadSettings()
+      let fahrenheit = if settings.tempUnit.isSome: settings.tempUnit.get == tuFahrenheit
+                       else: defaultFahrenheit()
+      runTui(AppName, AppVersion, if interval > 0: interval else: settings.interval, fahrenheit)
+  of "serve":
+    try:
+      serve(serveAt, if interval > 0: interval else: 5000, AppVersion)
+    except ValueError, OSError:
+      stderr.writeLine "--serve: ", getCurrentExceptionMsg()
+      quit 1

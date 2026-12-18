@@ -68,13 +68,29 @@ Compile the front end with Nim's JavaScript backend so the backend and UI share
 types directly. Large rewrite of `app.js`; only worth it once #4 has settled
 the API.
 
-### 6. More front ends on the same backend
+### 6. More front ends on the same backend — **done**
 
 - `loadline --tui`: terminal dashboard (e.g. illwill).
 - `loadline --serve :9100`: Prometheus metrics endpoint with
   `std/asynchttpserver`.
 
 Both are cheap because the sampler is already independent of the UI.
+
+Done:
+
+- **`--tui`** (`tui.nim`, `tuiview.nim`): plain ANSI escape codes instead of
+  illwill, so there's still no dependency. It handles resizes, Ctrl-C and
+  `NO_COLOR`.
+- **`--serve`** (`serve.nim`, `metrics.nim`): Prometheus naming conventions,
+  loopback by default, checked with `promtool` in CI.
+- **Windows:** the release build adds `loadline-cli.exe`, a console build for
+  these modes, because the GUI exe has no console.
+
+Follow-ups:
+
+- A process detail view and process filter in the TUI.
+- Per-interface network and per-process metrics behind a flag (high cardinality).
+- A Grafana dashboard JSON in `tools/`.
 
 ## Features
 

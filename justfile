@@ -28,11 +28,33 @@ test:
 dump:
     nimble dump
 
+# Terminal dashboard (q quits)
+[unix]
+tui: release
+    ./build/loadline --tui
+
+# Terminal dashboard (q quits)
+[windows]
+tui: release
+    ./build/loadline-cli.exe --tui
+
+# Prometheus metrics at http://127.0.0.1:9100/metrics (Ctrl-C stops)
+[unix]
+serve addr="127.0.0.1:9100": release
+    ./build/loadline --serve:{{ addr }}
+
+# Prometheus metrics at http://127.0.0.1:9100/metrics (Ctrl-C stops)
+[windows]
+serve addr="127.0.0.1:9100": release
+    ./build/loadline-cli.exe --serve:{{ addr }}
+
 # Type-check the stats backend for macOS, Linux and Windows from this machine
 check:
     nim check --hints:off --os:macosx tests/tsysinfo.nim
     nim check --hints:off --os:linux tests/tsysinfo.nim
     nim check --hints:off --os:windows tests/tsysinfo.nim
+    nim check --hints:off --os:linux src/loadline/tui.nim
+    nim check --hints:off --os:windows src/loadline/tui.nim
     nim check --hints:off src/loadline.nim
 
 # Regenerate src/ui/api.d.ts from the {.api.}/{.jsEvent.} procs

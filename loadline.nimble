@@ -31,8 +31,10 @@ task dev, "Build a debug binary with the web inspector enabled and run it":
 
 task release, "Build an optimized binary into build/":
   when defined(windows):
-    # -mwindows: GUI subsystem, so no console window opens next to the app.
+    # GUI subsystem, so no console window opens next to the app...
     nimc(releaseFlags & " --app:gui", "build/loadline.exe")
+    # ...and the same program as a console app for --tui, --serve and --dump.
+    nimc(releaseFlags & " --app:console", "build/loadline-cli.exe")
   else:
     nimc(releaseFlags, "build/loadline")
     when defined(macosx): exec "strip -x build/loadline"
@@ -42,7 +44,7 @@ task dump, "Print one JSON snapshot of the system stats (no window)":
   exec "build" / "loadline_debug".toExe & " --dump"
 
 task test, "Run the unit tests":
-  for t in ["tsysinfo", "ttraytext"]:
+  for t in ["tsysinfo", "ttraytext", "tmetrics", "ttuiview"]:
     exec "nim c -r --hints:off tests" / t & ".nim"
 
 task webview2, "Windows: download WebView2.h into vendor/webview2/":
