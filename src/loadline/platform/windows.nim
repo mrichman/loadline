@@ -41,10 +41,12 @@ static void ll_net_totals(unsigned long long *rx, unsigned long long *tx) {
 
 type
   BOOL = int32
-  DWORD = uint32
+  DWORD = culong   # C "unsigned long": 32-bit on Windows, and what <windows.h> declares
   HANDLE = pointer
   FILETIME {.importc, nodecl.} = object
     dwLowDateTime, dwHighDateTime: DWORD
+  ULARGE_INTEGER {.importc, nodecl, union.} = object
+    QuadPart: uint64
 
   MEMORYSTATUSEX {.importc, nodecl.} = object
     dwLength: DWORD
@@ -93,7 +95,7 @@ proc GetProcessTimes(h: HANDLE; creation, exit, kernel, user: ptr FILETIME): BOO
 proc GetProcessMemoryInfo(h: HANDLE; c: ptr PROCESS_MEMORY_COUNTERS; cb: DWORD): BOOL
 proc GetLogicalDriveStringsW(len: DWORD; buf: ptr Utf16Char): DWORD
 proc GetDriveTypeW(root: ptr Utf16Char): cuint
-proc GetDiskFreeSpaceExW(root: ptr Utf16Char; availToCaller, total, totalFree: ptr uint64): BOOL
+proc GetDiskFreeSpaceExW(root: ptr Utf16Char; availToCaller, total, totalFree: ptr ULARGE_INTEGER): BOOL
 proc GetVolumeInformationW(root: ptr Utf16Char; volName: ptr Utf16Char; volNameLen: DWORD;
                            serial, maxComp, flags: ptr DWORD;
                            fsName: ptr Utf16Char; fsNameLen: DWORD): BOOL
@@ -190,13 +192,14 @@ proc readDisks(r: var Reading) =
     start = i + 1
     let kind = GetDriveTypeW(root)
     if kind != DRIVE_FIXED and kind != DRIVE_REMOVABLE: continue
-    var avail, total, totalFree: uint64
-    if GetDiskFreeSpaceExW(root, addr avail, addr total, addr totalFree) == 0 or total == 0:
+    var avail, total, totalFree: ULARGE_INTEGER
+    if GetDiskFreeSpaceExW(root, addr avail, addr total, addr totalFree) == 0 or
+       total.QuadPart == 0:
       continue
     var fsName: array[64, Utf16Char]
     discard GetVolumeInformationW(root, nil, 0, nil, nil, nil, addr fsName[0], DWORD(fsName.len))
     r.disks.add DiskReading(mount: $cast[WideCString](root), fsType: wstr(fsName),
-                            total: total, free: avail)
+                            total: total.QuadPart, free: avail.QuadPart)
 
 proc readProcs(r: var Reading) =
   let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
