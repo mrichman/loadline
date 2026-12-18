@@ -47,21 +47,29 @@ task test, "Run the unit tests":
 
 task webview2, "Windows: download WebView2.h into vendor/webview2/":
   # The header ships in Microsoft's WebView2 SDK NuGet package (a zip file).
-  const ver = "1.0.2903.40"
-  mkDir "vendor/webview2"
+  const
+    ver = "1.0.2903.40"
+    url = "https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/" & ver
+    headers = "vendor/webview2/pkg/build/native/include"
+  mkDir "vendor/webview2/pkg"
   when defined(windows):
-    exec "powershell -NoProfile -Command \"" &
-      "Invoke-WebRequest https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/" & ver &
-      " -OutFile vendor/webview2/webview2.zip; " &
-      "Expand-Archive -Force vendor/webview2/webview2.zip vendor/webview2/pkg; " &
-      "Copy-Item vendor/webview2/pkg/build/native/include/*.h vendor/webview2/\""
+    # curl.exe and tar.exe (bsdtar, which also reads zip files) ship with
+    # Windows 10 and later. They are named by full path because Git for
+    # Windows can put a GNU tar without zip support first on PATH. PowerShell's
+    # Expand-Archive is avoided: run from PowerShell 7, Windows PowerShell
+    # loads 7's copy of the module and fails.
+    let sys = getEnv("SystemRoot", "C:\\Windows") / "System32"
+    exec quoteShell(sys / "curl.exe") & " -sSfL -o vendor/webview2/webview2.zip " & url
+    exec quoteShell(sys / "tar.exe") &
+         " -xf vendor/webview2/webview2.zip -C vendor/webview2/pkg build/native/include"
   else:
-    exec "curl -sSL -o vendor/webview2/webview2.zip https://www.nuget.org/api/v2/package/Microsoft.Web.WebView2/" & ver
+    exec "curl -sSfL -o vendor/webview2/webview2.zip " & url
     exec "unzip -oq vendor/webview2/webview2.zip 'build/native/include/*' -d vendor/webview2/pkg"
-    exec "cp vendor/webview2/pkg/build/native/include/*.h vendor/webview2/"
     # For cross-compiling with MinGW on a case-sensitive file system:
     # WebView2.h includes "EventToken.h", MinGW ships <eventtoken.h>.
     writeFile "vendor/webview2/EventToken.h", "#include <eventtoken.h>\n"
+  for f in listFiles(headers):
+    if f.endsWith(".h"): cpFile f, "vendor/webview2" / f.extractFilename
   rmDir "vendor/webview2/pkg"
   rmFile "vendor/webview2/webview2.zip"
 
