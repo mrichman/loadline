@@ -271,6 +271,15 @@
           <button type="button" role="radio" data-value="true">On</button>
         </div>
       </div>
+      <div class="field" id="trayItemsField" hidden>
+        <span id="trayItemsLabel">Menu bar items</span>
+        <div class="segmented" id="trayItems" role="group" aria-labelledby="trayItemsLabel">
+          <button type="button" data-item="cpu" title="CPU load">CPU</button>
+          <button type="button" data-item="ram" title="Memory used">RAM</button>
+          <button type="button" data-item="ssd" title="Space used on the system volume">SSD</button>
+          <button type="button" data-item="net" title="Download and upload, KB/s">Network</button>
+        </div>
+      </div>
       <p class="muted small field-note" id="trayNote" hidden>Closing the window keeps Loadline running; quit from the icon's menu.</p>
       <div class="shortcuts">
         <span class="label">Keyboard</span>

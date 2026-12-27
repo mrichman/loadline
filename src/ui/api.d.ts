@@ -25,11 +25,19 @@ type ThemeMode = "system" | "light" | "dark";
 
 type TempUnit = "C" | "F";
 
+interface TrayItems {
+  cpu: boolean;
+  ram: boolean;
+  ssd: boolean;
+  net: boolean;
+}
+
 interface Settings {
   theme: ThemeMode;
   interval: number;
   tempUnit: TempUnit | null;
   tray: boolean;
+  trayItems: TrayItems;
 }
 
 interface UiState {
@@ -37,6 +45,7 @@ interface UiState {
   interval: number;
   paused: boolean;
   tray: boolean;
+  trayItems: TrayItems;
   tempUnit: TempUnit;
 }
 
@@ -65,12 +74,21 @@ interface CpuSnapshot {
   temp: number | null;
 }
 
+interface MemSplit {
+  app: number;
+  wired: number;
+  compressed: number;
+  pressure: number;
+  level: string;
+}
+
 interface MemSnapshot {
   total: number;
   used: number;
   available: number;
   swapTotal: number;
   swapUsed: number;
+  split: MemSplit | null;
 }
 
 interface DiskSnapshot {
@@ -79,6 +97,15 @@ interface DiskSnapshot {
   total: number;
   used: number;
   free: number;
+}
+
+interface DriveSnapshot {
+  readRate: number;
+  writeRate: number;
+  readTotal: number;
+  writeTotal: number;
+  temp: number | null;
+  health: number | null;
 }
 
 interface NetSnapshot {
@@ -105,6 +132,7 @@ interface ProcSnapshot {
   name: string;
   cpu: number;
   mem: number;
+  footprint: number;
   diskRead: number | null;
   diskWrite: number | null;
 }
@@ -116,6 +144,7 @@ interface Snapshot {
   cpu: CpuSnapshot;
   mem: MemSnapshot;
   disks: DiskSnapshot[];
+  drive: DriveSnapshot | null;
   net: NetSnapshot;
   gpus: GpuSnapshot[];
   procs: ProcSnapshot[];

@@ -21,7 +21,7 @@
 
 import std/[os, parseopt, strutils]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, winres, tui, serve, procactions]
+                traytext, panel, netinfo, winres, tui, serve, procactions]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -63,6 +63,7 @@ type
     interval: int                 ## ms between samples
     tempUnit: Option[TempUnit]    ## none: the page picks one from the locale
     tray: bool                    ## icon in the menu bar / tray; closing hides the window
+    trayItems: TrayItems          ## the readings it shows
 
   UiState = object
     ## What the page tells Nim whenever it changes: drives the sampler, the
@@ -71,11 +72,20 @@ type
     interval: int
     paused: bool
     tray: bool
+    trayItems: TrayItems
     tempUnit: TempUnit            ## resolved: the saved choice or the locale's
 
+const defaultSettings = Settings(theme: tmSystem, interval: 1000,
+                                 trayItems: TrayItems(cpu: true, ram: true, ssd: true, net: true))
+
 var
-  ui = UiState(theme: tmSystem, interval: 1000, tempUnit: tuCelsius)
-  trayNow: tuple[title, tooltip: string; lines: seq[string]]   # latest, for redraws
+  ui = UiState(theme: tmSystem, interval: 1000, tempUnit: tuCelsius,
+               trayItems: defaultSettings.trayItems)
+  traySnap: Option[Snapshot]      # latest, with only the busiest processes, for redraws
+  topMem, topDisk: seq[ProcSnapshot]   # and those using the most memory and disk I/O
+  # For the menu bar's panels, oldest first: % and bytes/s.
+  cpuHistory, ramHistory, readHistory, writeHistory, rxHistory, txHistory: seq[float]
+  netNow: NetInfo
 
 var view: Webview
 
@@ -88,8 +98,6 @@ proc settingsPath*(): string =
              else: getConfigDir()
   base / AppName / "settings.json"
 
-const defaultSettings = Settings(theme: tmSystem, interval: 1000)
-
 # ---------------------------------------------------------------- page → Nim
 
 proc appInfo(): AppMeta {.api.} =
@@ -101,10 +109,12 @@ proc systemInfo(): SystemInfo {.api.} = readSystemInfo()
 proc loadSettings(): Settings {.api.} =
   result = defaultSettings
   try:
-    result = parseFile(settingsPath()).fromJs(Settings)
+    # Onto the defaults, so settings newer than the file keep theirs.
+    result.fromJson(parseFile(settingsPath()),
+                    Joptions(allowExtraKeys: true, allowMissingKeys: true))
     if result.interval <= 0: result.interval = defaultSettings.interval
   except CatchableError:
-    discard   # first run or unreadable file: defaults
+    result = defaultSettings   # first run or unreadable file
 
 proc saveSettings(settings: Settings) {.api.} =
   createDir(settingsPath().parentDir)
@@ -113,12 +123,28 @@ proc saveSettings(settings: Settings) {.api.} =
 proc setNativeTheme(mode: ThemeMode; dark: bool) {.api.} =
   applyNativeTheme(view.nativeWindow, mode, dark)
 
+proc refreshTray() =
+  ## Redraws the icon's text from the latest sample and the current settings.
+  if not trayEnabled(): return
+  if traySnap.isNone:
+    updateTray("", AppName, [], [], ui.paused)
+  else:
+    let s = traySnap.get
+    updateTray(trayTitle(s, ui.trayItems), trayTooltip(AppName, s, ui.trayItems),
+               trayCells(s, ui.trayItems), trayLines(s, fahrenheit = ui.tempUnit == tuFahrenheit), ui.paused)
+    updatePanel(pkCpu, cpuPanel(s, cpuHistory, fahrenheit = ui.tempUnit == tuFahrenheit))
+    updatePanel(pkRam, ramPanel(s, ramHistory, topMem))
+    updatePanel(pkDisk, diskPanel(s, writeHistory, readHistory, topDisk,
+                                  fahrenheit = ui.tempUnit == tuFahrenheit))
+    updatePanel(pkNet, netPanel(s, txHistory, rxHistory, netNow))
+
 proc setUiState(state: UiState) {.api.} =
   ui = state
   configureSampler(state.interval, state.paused)
   updateMenu($state.theme, state.interval, state.paused)
   setTrayEnabled(state.tray and trayAvailable())
-  updateTray(trayNow.title, trayNow.tooltip, trayNow.lines, state.paused)
+  setNetProbe(trayEnabled() and state.trayItems.net and not state.paused)
+  refreshTray()
 
 proc quitProcess(pid: int; name: string; force: bool): ActionResult {.api.} =
   ## Quit (ask it to exit) or Force Quit. `name` must still match the PID.
@@ -140,10 +166,26 @@ const apiTypes = apiTypeScript()
 
 proc onSnapshot(snap: sink Snapshot) =
   ## Runs on the UI thread (the sampler dispatches it there).
-  if trayEnabled():
-    trayNow = (trayTitle(snap), trayTooltip(AppName, snap),
-                trayLines(snap, fahrenheit = ui.tempUnit == tuFahrenheit))
-    updateTray(trayNow.title, trayNow.tooltip, trayNow.lines, ui.paused)
+  proc push(hist: var seq[float]; v: float) =
+    if hist.len >= panelHistory: hist.delete(0)
+    hist.add v
+  cpuHistory.push snap.cpu.total
+  ramHistory.push memPct(snap.mem)
+  if snap.drive.isSome:
+    readHistory.push snap.drive.get.readRate
+    writeHistory.push snap.drive.get.writeRate
+  rxHistory.push snap.net.rxRate
+  txHistory.push snap.net.txRate
+  netNow = currentNetInfo()
+  for p in netNow.procs.mitems:   # nettop cuts names short
+    for q in snap.procs:
+      if q.pid == p.pid: p.name = q.name
+  topMem = topByMemory(snap.procs)
+  topDisk = topByDisk(snap.procs)
+  traySnap = some Snapshot(uptime: snap.uptime, load: snap.load, cpu: snap.cpu, mem: snap.mem,
+                           disks: snap.disks, drive: snap.drive, net: snap.net, gpus: snap.gpus,
+                           procs: snap.procs[0 ..< min(panelProcs, snap.procs.len)])
+  refreshTray()
   llOnSample(snap)
 
 proc onMenuCommand(cmd: MenuCommand) =
@@ -189,12 +231,15 @@ proc runApp(debug: bool) =
     comments: "A cross-platform system monitor built with Nim " & NimVersion &
               " and the system web view."), onMenuCommand)
   installTray(view, AppName, iconPng, onMenuCommand)
+  ui.trayItems = settings.trayItems
   setTrayEnabled(settings.tray and trayAvailable())   # before the page is up
   applyNativeTheme(view.nativeWindow, settings.theme, false)
   view.html = indexHtml
   startSampler(view, onSnapshot, settings.interval)
+  startNetProbe(netPanelOpen)   # idle until setUiState turns it on
   view.run()
   stopSampler()
+  stopNetProbe()
   removeTray()
 
 const usage = AppName & " " & AppVersion & " - " & AppDescription & """

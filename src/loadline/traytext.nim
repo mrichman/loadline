@@ -2,8 +2,18 @@
 ## Kept apart from the native code so it can be unit tested; the number
 ## formats match the page's (src/ui/app.js).
 
-import std/[math, options, sequtils, strutils]
+import std/[math, options, sequtils, strutils, unicode]
 import sysinfo
+
+type TrayItems* = object
+  ## Which readings the icon shows; each has a switch in Settings.
+  cpu*, ram*, ssd*, net*: bool
+
+type TrayCell* = object
+  ## One two-line column of the macOS menu bar item: a label above its value,
+  ## or (`rates`) the upload rate above the download rate.
+  top*, bottom*: string
+  rates*: bool
 
 const units = ["B", "KB", "MB", "GB", "TB"]
 
@@ -28,15 +38,55 @@ proc fmtFreq*(mhz: float): string =
   if mhz >= 1000: formatFloat(mhz / 1000, ffDecimal, 2) & " GHz"
   else: $int(round(mhz)) & " MHz"
 
-proc memPct(m: MemSnapshot): float =
+proc memPct*(m: MemSnapshot): float =
   if m.total == 0: 0.0 else: m.used.float / m.total.float * 100
 
-proc trayTitle*(s: Snapshot): string =
-  ## Next to the icon: CPU load, which is what a glance at the bar is for.
-  fmtPct(s.cpu.total)
+proc systemDisk*(s: Snapshot): Option[DiskSnapshot] =
+  ## "/", or the first drive on Windows.
+  for d in s.disks:
+    if d.mount == "/": return some d
+  if s.disks.len > 0: result = some s.disks[0]
 
-proc trayTooltip*(appName: string; s: Snapshot): string =
-  appName & " · CPU " & fmtPct(s.cpu.total) & " · Memory " & fmtPct(memPct(s.mem))
+proc usedPct*(d: DiskSnapshot): float =
+  if d.total == 0: 0.0 else: d.used.float / d.total.float * 100
+
+proc ssdPct(s: Snapshot): Option[float] = s.systemDisk.map(usedPct)
+
+proc fmtKB(bytesPerSec: float): string = $int(round(bytesPerSec / 1024))
+
+proc trayTitle*(s: Snapshot; show: TrayItems): string =
+  ## Next to the icon, e.g. "CPU 13%  RAM 71%  SSD 62%  ↓  240 ↑   12 KB/s".
+  ## Numbers are padded with figure spaces (as wide as a digit), so the icons
+  ## beside this one don't shift with every sample.
+  proc pad(num: string; width: int): string = unicode.align(num, width, "\u2007".runeAt(0))
+  var parts: seq[string]
+  if show.cpu: parts.add "CPU " & pad(fmtPct(s.cpu.total), 3)
+  if show.ram: parts.add "RAM " & pad(fmtPct(memPct(s.mem)), 3)
+  let ssd = ssdPct(s)
+  if show.ssd and ssd.isSome: parts.add "SSD " & pad(fmtPct(ssd.get), 3)
+  if show.net:
+    parts.add "↓ " & pad(fmtKB(s.net.rxRate), 4) & " ↑ " & pad(fmtKB(s.net.txRate), 4) & " KB/s"
+  parts.join("  ")
+
+proc trayCells*(s: Snapshot; show: TrayItems): seq[TrayCell] =
+  ## The readings of `trayTitle` as columns, for macOS.
+  if show.cpu: result.add TrayCell(top: "CPU", bottom: fmtPct(s.cpu.total))
+  if show.ram: result.add TrayCell(top: "RAM", bottom: fmtPct(memPct(s.mem)))
+  let ssd = ssdPct(s)
+  if show.ssd and ssd.isSome: result.add TrayCell(top: "SSD", bottom: fmtPct(ssd.get))
+  if show.net:
+    result.add TrayCell(top: fmtKB(s.net.txRate) & " KB/s", bottom: fmtKB(s.net.rxRate) & " KB/s",
+                        rates: true)
+
+proc trayTooltip*(appName: string; s: Snapshot; show: TrayItems): string =
+  ## The same readings for Windows, whose tray icons have no text beside them.
+  result = appName
+  if show.cpu: result.add " · CPU " & fmtPct(s.cpu.total)
+  if show.ram: result.add " · RAM " & fmtPct(memPct(s.mem))
+  let ssd = ssdPct(s)
+  if show.ssd and ssd.isSome: result.add " · SSD " & fmtPct(ssd.get)
+  if show.net:
+    result.add " · ↓ " & fmtKB(s.net.rxRate) & " ↑ " & fmtKB(s.net.txRate) & " KB/s"
 
 proc trayLines*(s: Snapshot; fahrenheit: bool): seq[string] =
   ## The summary at the top of the tray menu, one line per resource.

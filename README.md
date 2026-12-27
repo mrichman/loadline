@@ -48,7 +48,8 @@ local web server and no Node.js.
   (e.g. integrated + discrete) get one row and one chart line per GPU.
 - Memory gauge (same "Memory Used" definition as Activity Monitor on macOS) and swap
 - Download and upload rates over physical interfaces (VPN tunnels and bridges are not counted twice)
-- Storage volumes with usage bars that turn amber at 75% and red at 90%
+- Storage volumes with usage bars that turn amber at 75% and red at 90%. On macOS, free
+  space includes what the system can purge on demand, as in Finder.
 - Process table you can filter (`⌘F` / `Ctrl F`) and sort, with per-process CPU % (100% = one core),
   memory and disk I/O, as a list or a parent/child tree
 - Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
@@ -57,7 +58,8 @@ local web server and no Node.js.
   (light theme below).
 - Refresh interval of 0.5 s, 1 s, 2 s or 5 s; pause with `Space`
 - Native menu bar on each OS (see [Menus](#menus)) and a Settings sheet (`⌘,` / `Ctrl+,`)
-- Optional menu bar / tray icon with the CPU load and a one-glance summary; with it
+- Optional menu bar / tray icon with CPU, RAM, SSD and network readings (choose which
+  in Settings) and a one-glance summary; with it
   on, closing the window keeps Loadline running (see [Menu bar and tray](#menu-bar-and-tray))
 - Two windowless modes from the same binary: a terminal dashboard (`--tui`) and
   Prometheus metrics over HTTP (`--serve`); see [Terminal and server modes](#terminal-and-server-modes)
@@ -133,22 +135,29 @@ src/
     nativetheme.nim         matches the native title bar to the app theme
     menu.nim                native menu bar (About, Settings, Quit, View options)
     tray.nim  traytext.nim  menu bar / tray icon and its text
+    netinfo.nim             latency, addresses and per-process traffic for the network panel
+    panel.nim               contents of the panels in the macOS menu bar
     tui.nim  tuiview.nim    terminal dashboard: terminal I/O, and the frames it draws
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     procactions.nim         Quit, Force Quit and Reveal, with their safety checks
     winres.nim              Windows: icon, manifest and version info compiled into the .exe
     native/                 menu_*.{m,c} and tray_*.{m,c} for macOS, GTK and Win32;
-                            process_macos.m (AppKit quit, Finder reveal)
+                            panel_macos.m (the menu bar panels); process_macos.m
+                            (AppKit quit, Finder reveal)
     platform/
       macos.nim  linux.nim  windows.nim          CPU, memory, disks, network, processes
       macos_cpu.nim  linux_cpu.nim  windows_cpu.nim   core types, clock speed, temperature
       macos_gpu.nim  linux_gpu.nim  windows_gpu.nim   GPUs
+      macos_disk.nim        startup drive activity, temperature and wear
       c/macos_cpu.c         IOReport / IOHID code behind macos_cpu.nim
+      c/macos_disk.c        IOKit code behind macos_disk.nim
+      c/macos_net.m         interface, latency and public address for netinfo.nim
   ui/
     index.html  styles.css  charts.js  app.js
     api.d.ts                generated TypeScript types of the Nim ⇄ page API (do not edit)
 tests/tsysinfo.nim          backend sanity tests (run in CI on all three OSes)
 tests/ttraytext.nim         tray text formatting
+tests/tpanel.nim            contents of the menu bar panels
 tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
 tests/ttuiview.nim          terminal frames fit every terminal size
 tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
@@ -269,7 +278,8 @@ right-click it, or use the keyboard:
   - Windows uses `GetProcessIoCounters`, which also counts network and device
     I/O.
 - **No network column:** per-process network traffic needs root or private
-  APIs on every OS (see BACKLOG item 9).
+  APIs on every OS (see BACKLOG item 9). The macOS network panel gets around this by
+  running Apple's `nettop` while it is open.
 
 ### Terminal and server modes
 
@@ -345,15 +355,29 @@ scrape_configs:
 ### Menu bar and tray
 
 Settings → **Show in menu bar** (macOS) / **system tray** (Windows) / **panel**
-(Linux) adds an icon with the current CPU load. Its menu shows CPU (load,
+(Linux) adds an icon with CPU %, RAM %, SSD % (space used on the system volume)
+and download / upload in KB/s. **Menu bar items**, just below it in Settings,
+turns each reading on or off. On macOS the readings take the icon's place, with
+upload (red dot) above download (blue dot), and a left click on a reading
+opens a panel with its details: load history, per-core load, clock
+speeds and load averages for CPU; app, wired and compressed memory, memory
+pressure and swap for RAM; read and write rates, totals since boot, temperature
+and wear of the startup drive for SSD; connectivity, latency, interface and
+addresses for the network; and the top processes for each. A right click opens the menu, which shows CPU (load,
 clock, temperature), memory, GPU, network and load average, plus Show, Pause
 and Quit. While it is on, closing the window only hides it.
 
 |         | How                                  | Notes                                                                                                         |
 | ------- | ------------------------------------ | ------------------------------------------------------------------------------------------------------------- |
-| macOS   | `NSStatusItem` with the load as text | The app leaves the Dock while its window is closed, like other menu bar monitors                              |
-| Windows | `Shell_NotifyIconW`                  | CPU and memory in the tooltip; click to show the window                                                       |
+| macOS   | `NSStatusItem` drawing two-line readings | The app leaves the Dock while its window is closed, like other menu bar monitors                              |
+| Windows | `Shell_NotifyIconW`                  | Readings in the tooltip; click to show the window                                                             |
 | Linux   | AppIndicator, loaded at run time     | Needs `libayatana-appindicator3-1` (the setting is hidden without it); GNOME needs the AppIndicator extension |
+
+The network panel is the only part of Loadline that contacts the internet, and
+only while **Network** is on under **Menu bar items**: every 5 seconds it opens and
+closes a connection to Cloudflare's `1.1.1.1` to measure latency, and while the panel
+is open it asks `https://1.1.1.1/cdn-cgi/trace` (and its IPv6 twin) for your public
+address and country, at most every 5 minutes unless the network changes.
 
 ### Windows resources
 

@@ -2,7 +2,8 @@
 # The build logic lives in loadline.nimble; these recipes wrap it and add
 # development helpers.
 
-set windows-shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
+[windows]
+set shell := ["powershell.exe", "-NoLogo", "-NoProfile", "-Command"]
 
 # List recipes
 default:

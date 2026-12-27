@@ -2,6 +2,8 @@
 ## Each backend fills these with cumulative counters; `sysinfo.nim` turns
 ## consecutive readings into rates and percentages.
 
+import std/options
+
 type
   StaticInfo* = object
     hostname*: string
@@ -23,17 +25,48 @@ type
     ## Hybrid CPUs (Apple Silicon, Intel 12th gen+, ARM big.LITTLE) mix core types.
     ckUnknown = "", ckEfficiency = "E", ckPerformance = "P"
 
+  MemSplit* = object
+    ## What "used" is made of, as Activity Monitor breaks it down (macOS).
+    app*, wired*, compressed*: uint64
+    pressure*: float       ## 0..100, how short of memory the system is
+    level*: string         ## "Normal", "Warning" or "Critical"
+
   MemReading* = object
     total*, used*, available*: uint64
     swapTotal*, swapUsed*: uint64
+    split*: Option[MemSplit]
 
   DiskReading* = object
     mount*, fsType*: string
     total*, free*: uint64
 
+  DriveReading* = object
+    ## The drive with the startup volume (macOS).
+    readBytes*, writtenBytes*: uint64   ## cumulative since boot
+    tempC*: float          ## -1 when unknown
+    health*: float         ## % of the rated endurance left, -1 when unknown
+
   NetReading* = object
     ## Cumulative byte counters over all physical, non-loopback interfaces.
     rxBytes*, txBytes*: uint64
+
+  NetProc* = object
+    pid*: int
+    name*: string
+    rxTotal*, txTotal*: uint64
+    rxRate*, txRate*: float   ## bytes/s
+
+  PublicIp* = object
+    address*, country*: string   ## country: "US", or "" when unknown
+
+  NetInfo* = object
+    ## For the Network panel (macOS), gathered by netinfo.nim.
+    checks*: seq[float]       ## latency in ms, -1 for no answer; oldest first
+    bsdName*, interfaceName*, mac*, localIp*: string
+    up*: bool
+    publicIps*: seq[PublicIp]
+    publicChecked*: bool      ## false while the first lookup is running
+    procs*: seq[NetProc]      ## busiest first
 
   GpuReading* = object
     ## One graphics adapter. Unlike CPU time, GPU APIs report utilization
@@ -52,6 +85,7 @@ type
     name*: string
     cpuSeconds*: float     ## cumulative user + system CPU time
     rssBytes*: uint64
+    footprintBytes*: uint64   ## macOS: Activity Monitor's "Memory"; 0 elsewhere
     ioKnown*: bool         ## the OS let us read the I/O counters below
     readBytes*, writeBytes*: uint64   ## cumulative storage I/O
 
@@ -63,6 +97,7 @@ type
     cpuTempC*: float          ## CPU/SoC temperature, -1 when unknown
     mem*: MemReading
     disks*: seq[DiskReading]
+    drive*: Option[DriveReading]
     net*: NetReading
     gpus*: seq[GpuReading]   ## empty when the machine has no (supported) GPU
     procs*: seq[ProcReading]

@@ -23,11 +23,21 @@ void ll_tray_install(void *window, const char *app_name, const unsigned char *ic
  * the window again, so the app can't end up with no way back. */
 void ll_tray_set_enabled(int on);
 
-/* title: short text next to the icon (macOS menu bar, Linux panel), e.g.
- * "13%". tooltip: one line (Windows). lines: the read-only summary at the top
+/* title: short text next to the icon (Linux panel), or what VoiceOver reads
+ * (macOS), e.g. "CPU 13%  RAM 71%". tooltip: one line (Windows). lines: the read-only summary at the top
  * of the tray menu. */
 void ll_tray_update(const char *title, const char *tooltip, const char *const *lines,
                     int nlines, int paused);
+
+#ifdef __APPLE__
+/* The columns drawn in the menu bar in place of the icon: a small label above
+ * a value, or with `rates` set, upload above download. No cells: just the icon. */
+typedef struct {
+  const char *top, *bottom;
+  int rates;
+} ll_tray_cell;
+void ll_tray_set_cells(const ll_tray_cell *cells, int ncells);
+#endif
 
 /* Removes the icon before exit (Windows otherwise leaves a dead one behind
  * until the mouse passes over it). */

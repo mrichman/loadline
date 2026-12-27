@@ -45,10 +45,18 @@ type
 
   MemSnapshot* = object
     total*, used*, available*, swapTotal*, swapUsed*: uint64
+    split*: Option[MemSplit]    ## macOS only
 
   DiskSnapshot* = object
     mount*, fs*: string
     total*, used*, free*: uint64
+
+  DriveSnapshot* = object
+    ## The drive with the startup volume.
+    readRate*, writeRate*: float      ## bytes/s
+    readTotal*, writeTotal*: uint64   ## since boot
+    temp*: Option[float]              ## °C
+    health*: Option[float]            ## % of the rated endurance left
 
   NetSnapshot* = object
     rxRate*, txRate*: float     ## bytes/s
@@ -68,6 +76,7 @@ type
     name*: string
     cpu*: float                 ## % of one core, like `top`
     mem*: uint64                ## resident bytes
+    footprint*: uint64          ## macOS: Activity Monitor's "Memory"; 0 when unknown
     diskRead*, diskWrite*: Option[float]   ## bytes/s; none when the OS won't say
 
   Snapshot* = object
@@ -77,6 +86,7 @@ type
     cpu*: CpuSnapshot
     mem*: MemSnapshot
     disks*: seq[DiskSnapshot]
+    drive*: Option[DriveSnapshot]   ## macOS only
     net*: NetSnapshot
     gpus*: seq[GpuSnapshot]
     procs*: seq[ProcSnapshot]   ## busiest first
@@ -180,10 +190,19 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
   result.cpu = s.cpuSnapshot(cur)
   result.mem = MemSnapshot(total: cur.mem.total, used: cur.mem.used,
                            available: cur.mem.available,
-                           swapTotal: cur.mem.swapTotal, swapUsed: cur.mem.swapUsed)
+                           swapTotal: cur.mem.swapTotal, swapUsed: cur.mem.swapUsed,
+                           split: cur.mem.split)
   for d in cur.disks:
     result.disks.add DiskSnapshot(mount: d.mount, fs: d.fsType, total: d.total,
                                   used: d.total - min(d.free, d.total), free: d.free)
+  if cur.drive.isSome:
+    let d = cur.drive.get
+    var x = DriveSnapshot(readTotal: d.readBytes, writeTotal: d.writtenBytes, temp: known(d.tempC),
+                          health: (if d.health >= 0: some(d.health) else: none(float)))
+    if s.prev.drive.isSome:
+      x.readRate = rate(d.readBytes, s.prev.drive.get.readBytes, secs)
+      x.writeRate = rate(d.writtenBytes, s.prev.drive.get.writtenBytes, secs)
+    result.drive = some x
   result.net = NetSnapshot(rxRate: rate(cur.net.rxBytes, s.prev.net.rxBytes, secs),
                            txRate: rate(cur.net.txBytes, s.prev.net.txBytes, secs),
                            rxTotal: cur.net.rxBytes, txTotal: cur.net.txBytes)
@@ -203,7 +222,8 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
     var cpu = 0.0
     if secs > 0 and p.pid in s.prevProcCpu:
       cpu = max(0.0, p.cpuSeconds - s.prevProcCpu[p.pid]) / secs * 100
-    procs[i] = ProcSnapshot(pid: p.pid, ppid: p.ppid, name: p.name, cpu: cpu, mem: p.rssBytes)
+    procs[i] = ProcSnapshot(pid: p.pid, ppid: p.ppid, name: p.name, cpu: cpu, mem: p.rssBytes,
+                            footprint: p.footprintBytes)
     if p.ioKnown:
       procIo[p.pid] = (p.readBytes, p.writeBytes)
       if secs > 0 and p.pid in s.prevProcIo:

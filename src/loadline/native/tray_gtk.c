@@ -151,7 +151,8 @@ void ll_tray_update(const char *title, const char *tooltip, const char *const *l
                     int nlines, int paused) {
   (void)tooltip;
   if (!ll_indicator) return;
-  ai.set_label(ll_indicator, title, "100%");
+  /* The second string is a width guide; the title is already padded. */
+  ai.set_label(ll_indicator, title, title);
   if (paused != ll_paused) {
     gtk_menu_item_set_label(GTK_MENU_ITEM(ll_pause_item),
                             paused ? "Resume Updates" : "Pause Updates");

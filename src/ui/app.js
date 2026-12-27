@@ -29,6 +29,7 @@ const api = native ? {
 
 // What the tray icon is called where it lives.
 const TRAY_LABELS = { macos: "Show in menu bar", windows: "Show in system tray", linux: "Show in panel" };
+const TRAY_ITEMS_LABELS = { macos: "Menu bar items", windows: "Tray tooltip items", linux: "Panel items" };
 
 // ------------------------------------------------------------ formatting
 
@@ -65,7 +66,8 @@ const state = {
   // The native app injects saved settings before the page loads, so the
   // right theme is applied on the very first paint.
   /** @type {Settings} */
-  settings: Object.assign({ theme: "system", interval: 1000, tempUnit: null, tray: false },
+  settings: Object.assign({ theme: "system", interval: 1000, tempUnit: null, tray: false,
+                            trayItems: { cpu: true, ram: true, ssd: true, net: true } },
                           window.__LL_SETTINGS__ || {}),
   paused: false,
   /** @type {Snapshot | null} */
@@ -136,6 +138,7 @@ const localeTempUnit = () => (/^en-(US|LR|MM)$|^en$/.test(navigator.language) ? 
 function syncState() {
   api.setUiState({ theme: state.settings.theme, interval: state.settings.interval,
                    paused: state.paused, tray: state.settings.tray,
+                   trayItems: state.settings.trayItems,
                    tempUnit: state.settings.tempUnit ?? localeTempUnit() }).catch(() => {});
 }
 
@@ -145,7 +148,7 @@ function setSetting(key, value) {
   saveSettings();
   if (key === "theme") applyTheme();
   if (key === "interval" || key === "tray" || key === "tempUnit") syncState();
-  if (key === "tray") $("trayNote").hidden = !value;
+  if (key === "tray") showTrayOptions();
   if (key === "tempUnit" && state.last) render(state.last, false);
 }
 
@@ -155,6 +158,25 @@ document.addEventListener("click", (e) => {
   const key = b.closest(".segmented").dataset.setting;
   const v = b.dataset.value;
   setSetting(key, key === "interval" ? Number(v) : key === "tray" ? v === "true" : v);
+});
+
+// The readings shown by the tray icon: independent switches, not a choice of one.
+function showTrayOptions() {
+  const on = !$("trayField").hidden && state.settings.tray;
+  $("trayItemsField").hidden = $("trayNote").hidden = !on;
+  for (const b of $("trayItems").querySelectorAll("button")) {
+    b.setAttribute("aria-pressed", String(state.settings.trayItems[b.dataset.item]));
+  }
+}
+
+$("trayItems").addEventListener("click", (e) => {
+  const b = e.target.closest("button");
+  if (!b) return;
+  const items = state.settings.trayItems;
+  items[b.dataset.item] = !items[b.dataset.item];
+  showTrayOptions();
+  saveSettings();
+  syncState();
 });
 
 $("tempStat").addEventListener("click", () =>
@@ -278,7 +300,8 @@ function renderStatic(info, app) {
     document.querySelector("th.col-disk").title = "All I/O (files, network, devices) per second";
   }
   $("trayLabel").textContent = TRAY_LABELS[app.platform] ?? "Show tray icon";
-  $("trayNote").hidden = !app.tray || !state.settings.tray;
+  $("trayItemsLabel").textContent = TRAY_ITEMS_LABELS[app.platform] ?? "Tray items";
+  showTrayOptions();
   document.documentElement.dataset.platform = app.platform;
 }
 
@@ -826,7 +849,7 @@ function createMockBackend() {
     ppid: i < 3 ? 1 : 100 + ((i * 7) % i) * 37 }));
   const wave = (k, a = 1) => (Math.sin(t / k) + 1) / 2 * a;
   let settings = { theme: "system", interval: 1000 };
-  // ?gpus=0..3 previews the layout without a GPU or with several.
+  // ?tray previews the tray settings; ?gpus=0..3 previews the layout without a GPU or with several.
   const gpuCount = Math.min(3, Number(params.get("gpus") ?? 1));
   const mockGpus = [
     { name: "Mock Discrete GPU", vendor: "NVIDIA", unified: false, cores: 0, memTotal: 12 * 2 ** 30, temp: 54 },
@@ -840,7 +863,7 @@ function createMockBackend() {
       cpuModel: "Mock CPU", logicalCores: cores, physicalCores: cores, totalMemory: 32 * 2 ** 30,
       coreKinds: kinds,
     }),
-    appInfo: async () => ({ name: "Loadline", version: "dev", nim: "—", platform: "web", tray: false }),
+    appInfo: async () => ({ name: "Loadline", version: "dev", nim: "—", platform: "web", tray: params.has("tray") }),
     loadSettings: async () => settings,
     saveSettings: async (s) => { settings = { ...s }; },
     setNativeTheme: async () => null,
@@ -874,11 +897,12 @@ function createMockBackend() {
         time: Date.now(), uptime: 86400 * 3 + 3600 * 5 + t, load: [2.1 + wave(10), 1.9, 1.7],
         cpu: { total, user: total * 0.68, system: total * 0.32, idle: 100 - total, cores: coreVals,
                groups, freq, freqAvg: avg(freq), temp: 44 + wave(12, 18) },
-        mem: { total: 32 * 2 ** 30, used, available: 32 * 2 ** 30 - used, swapTotal: 2 ** 31, swapUsed: 2 ** 29 },
+        mem: { total: 32 * 2 ** 30, used, available: 32 * 2 ** 30 - used, swapTotal: 2 ** 31, swapUsed: 2 ** 29, split: null },
         disks: [
           { mount: "/", fs: "apfs", total: 994e9, used: 612e9, free: 382e9 },
           { mount: "/Volumes/Backup", fs: "exfat", total: 2e12, used: 1.82e12, free: 0.18e12 },
         ],
+        drive: null,
         net: { rxRate: dl, txRate: ul, rxTotal: rx, txTotal: tx },
         gpus: mockGpus.map((g, i) => ({ ...g,
           // The integrated mock GPU's driver "doesn't report" load or memory.
@@ -886,7 +910,7 @@ function createMockBackend() {
           memUsed: g.vendor === "Intel" ? null : (3 + wave(20, 2)) * 2 ** 30,
           temp: g.temp == null ? null : g.temp + wave(15, 12) })),
         procs: procs.map((p, i) => ({ pid: p.pid, ppid: p.ppid, name: p.name,
-          cpu: Math.max(0, p.base * Math.random() * 2), mem: (p.base + 1) * 4e7,
+          cpu: Math.max(0, p.base * Math.random() * 2), mem: (p.base + 1) * 4e7, footprint: 0,
           // kernel_task's counters are "not readable", like another user's process.
           diskRead: i === 1 ? null : Math.random() < 0.7 ? 0 : Math.random() * 3e6,
           diskWrite: i === 1 ? null : Math.random() < 0.6 ? 0 : Math.random() * 1e6 })),

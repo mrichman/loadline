@@ -3,9 +3,9 @@
 ## C types are imported by name from the system headers, so the C compiler
 ## checks every field access against the real struct layout.
 
-import std/[posix, strutils, times]
+import std/[options, posix, strutils, times]
 import ../types
-import macos_gpu, macos_cpu
+import macos_gpu, macos_cpu, macos_disk
 
 {.emit: """/*INCLUDESECTION*/
 #include <sys/types.h>
@@ -14,6 +14,7 @@ import macos_gpu, macos_cpu
 #include <sys/mount.h>
 #include <net/if.h>
 #include <net/if_types.h>
+#include <net/if_mib.h>
 #include <net/route.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
@@ -45,7 +46,11 @@ type
   IfMsghdr2 {.importc: "struct if_msghdr2", nodecl.} = object
     ifm_msglen: cushort
     ifm_type: uint8
+    ifm_index: cushort
     ifm_data: IfData64
+
+  IfMibData {.importc: "struct ifmibdata", nodecl.} = object
+    ifmd_data: IfData64
 
   ProcTaskInfo {.importc: "struct proc_taskinfo", nodecl.} = object
     pti_resident_size, pti_total_user, pti_total_system: uint64
@@ -55,7 +60,7 @@ type
     pbsd: ProcBsdInfo
     ptinfo: ProcTaskInfo
   RusageV2 {.importc: "struct rusage_info_v2", nodecl.} = object
-    ri_diskio_bytesread, ri_diskio_byteswritten: uint64
+    ri_diskio_bytesread, ri_diskio_byteswritten, ri_phys_footprint: uint64
 
   MachTimebase {.importc: "mach_timebase_info_data_t", nodecl.} = object
     numer, denom: uint32
@@ -77,6 +82,10 @@ var
   CTL_NET {.importc, nodecl.}: cint
   PF_ROUTE {.importc, nodecl.}: cint
   NET_RT_IFLIST2 {.importc, nodecl.}: cint
+  PF_LINK {.importc, nodecl.}: cint
+  NETLINK_GENERIC {.importc, nodecl.}: cint
+  IFMIB_IFDATA {.importc, nodecl.}: cint
+  IFDATA_GENERAL {.importc, nodecl.}: cint
   RTM_IFINFO2 {.importc, nodecl.}: uint8
   IFT_ETHER {.importc, nodecl.}: uint8
   PROC_PIDTASKALLINFO {.importc, nodecl.}: cint
@@ -160,9 +169,19 @@ proc readMem(r: var Reading) =
   if host_statistics64(host, HOST_VM_INFO64, addr vm, addr count) == 0:
     # Same definition as Activity Monitor's "Memory Used":
     # app memory (anonymous minus purgeable) + wired + compressed.
-    let pages = vm.internal_page_count.uint64 - vm.purgeable_count.uint64 +
-                vm.wire_count.uint64 + vm.compressor_page_count.uint64
-    r.mem.used = min(pages * vm_kernel_page_size.uint64, r.mem.total)
+    let page = vm_kernel_page_size.uint64
+    var split = MemSplit(
+      app: (vm.internal_page_count - min(vm.purgeable_count, vm.internal_page_count)).uint64 * page,
+      wired: vm.wire_count.uint64 * page,
+      compressed: vm.compressor_page_count.uint64 * page)
+    r.mem.used = min(split.app + split.wired + split.compressed, r.mem.total)
+    # The first is the free share that `memory_pressure` prints.
+    split.pressure = 100 - clamp(sysctlVal[cint]("kern.memorystatus_level", 100), 0, 100).float
+    split.level = case sysctlVal[cint]("kern.memorystatus_vm_pressure_level", 1)
+                  of 2: "Warning"
+                  of 4: "Critical"
+                  else: "Normal"
+    r.mem.split = some split
   r.mem.available = r.mem.total - r.mem.used
   let swap = sysctlVal[XswUsage]("vm.swapusage", XswUsage())
   r.mem.swapTotal = swap.xsu_total
@@ -181,10 +200,11 @@ proc readDisks(r: var Reading) =
     if mount.startsWith("/System/Volumes/") or m.f_blocks == 0: continue
     r.disks.add DiskReading(mount: mount, fsType: toStr(m.f_fstypename),
                             total: m.f_blocks * m.f_bsize.uint64,
-                            free: m.f_bavail * m.f_bsize.uint64)
+                            free: freeSpace(mount, m.f_bavail * m.f_bsize.uint64))
 
 proc readNet(r: var Reading) =
-  # NET_RT_IFLIST2 gives 64-bit counters (getifaddrs' if_data wraps at 4 GiB).
+  # NET_RT_IFLIST2 lists the interfaces, but recent macOS wraps its byte counts
+  # at 4 GiB (as getifaddrs always did), so those come from the interface MIB.
   var mib = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
   var size: csize_t
   if sysctl(addr mib[0], 6, nil, addr size, nil, 0) != 0: return
@@ -196,8 +216,12 @@ proc readNet(r: var Reading) =
     if msg.ifm_msglen == 0: break
     # Physical Ethernet/Wi-Fi only, so VPN tunnels and bridges don't count twice.
     if msg.ifm_type == RTM_IFINFO2 and msg.ifm_data.ifi_type == IFT_ETHER:
-      r.net.rxBytes += msg.ifm_data.ifi_ibytes
-      r.net.txBytes += msg.ifm_data.ifi_obytes
+      var mib = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, msg.ifm_index.cint, IFDATA_GENERAL]
+      var data: IfMibData
+      var len = csize_t(sizeof(data))
+      if sysctl(addr mib[0], 6, addr data, addr len, nil, 0) == 0:
+        r.net.rxBytes += data.ifmd_data.ifi_ibytes
+        r.net.txBytes += data.ifmd_data.ifi_obytes
     off += msg.ifm_msglen.int
 
 proc readProcs(r: var Reading) =
@@ -228,6 +252,7 @@ proc readProcs(r: var Reading) =
       p.ioKnown = true
       p.readBytes = ru.ri_diskio_bytesread
       p.writeBytes = ru.ri_diskio_byteswritten
+      p.footprintBytes = ru.ri_phys_footprint
     r.procs.add p
 
 proc reading*(): Reading =
@@ -236,6 +261,7 @@ proc reading*(): Reading =
   result.cpuTempC = cpuTemp()
   readMem(result)
   readDisks(result)
+  result.drive = readDrive()
   readNet(result)
   result.gpus = readGpus()
   readProcs(result)

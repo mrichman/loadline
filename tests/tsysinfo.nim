@@ -68,6 +68,16 @@ suite "sampling":
     check mem.total > 0
     check mem.used <= mem.total
     check mem.used + mem.available == mem.total
+    when defined(macosx):
+      check mem.split.isSome
+      let x = mem.split.get
+      check min(x.app + x.wired + x.compressed, mem.total) == mem.used
+      check x.pressure in 0.0 .. 100.0
+    if snap.drive.isSome:   # virtual machines may not have one
+      let d = snap.drive.get
+      check d.readRate >= 0 and d.writeRate >= 0
+      if d.temp.isSome: check d.temp.get in 0.0 .. 120.0
+      if d.health.isSome: check d.health.get in 0.0 .. 100.0
 
   test "at least one disk with consistent numbers":
     check snap.disks.len >= 1
