@@ -1,35 +1,18 @@
 ## Menu bar extra (macOS), notification-area icon (Windows) or AppIndicator
 ## (Linux) with the chosen readings and a summary of the latest sample. While it is
 ## on, closing the window hides it and the app keeps running from the icon.
-## See native/tray.h.
 
-import webview, menu, traytext, panel
+import webview, traytext, panel, native/commands
+
+when defined(macosx): import native/tray_macos as native
+elif defined(windows): import native/tray_windows as native
+elif not gtk4: import native/tray_gtk as native
+# AppIndicator menus are GTK 3.
+
+const supported = declared(native.install)
 
 when defined(macosx):
-  {.compile: "native/tray_macos.m".}
   {.compile: "native/panel_macos.m".}
-elif defined(windows):
-  {.compile: "native/tray_windows.c".}
-  {.passL: "-lshell32".}
-else:
-  {.compile: "native/tray_gtk.c".}
-  {.passL: "-ldl".}   # dlopen, for glibc before 2.34
-
-type NmTrayCb = proc (cmd: cint) {.cdecl.}
-
-proc ll_tray_available(): cint {.importc, cdecl.}
-proc ll_tray_install(window: pointer; appName: cstring; iconPng: ptr char; iconLen: clong;
-                     cb: NmTrayCb) {.importc, cdecl.}
-proc ll_tray_set_enabled(on: cint) {.importc, cdecl.}
-proc ll_tray_update(title, tooltip: cstring; lines: cstringArray; nlines, paused: cint)
-  {.importc, cdecl.}
-proc ll_tray_remove() {.importc, cdecl.}
-
-when defined(macosx):
-  type CTrayCell {.bycopy.} = object   # ll_tray_cell in tray.h
-    top, bottom: cstring
-    rates: cint
-  proc ll_tray_set_cells(cells: ptr CTrayCell; ncells: cint) {.importc, cdecl.}
 
   # Same layouts as in native/panel.h.
   type
@@ -50,44 +33,33 @@ when defined(macosx):
   proc ll_panel_open_kind(): cint {.importc, cdecl.}
   proc ll_panel_update(kind: cint; p: ptr CPanelData) {.importc, cdecl.}
 
-var
-  handler: proc (cmd: MenuCommand)
-  enabled: bool
-
-proc onTray(cmd: cint) {.cdecl.} =
-  if handler != nil and cmd in ord(mcSettings) .. ord(mcFind):
-    handler(MenuCommand(cmd))
+var enabled: bool
 
 proc trayAvailable*(): bool =
   ## False on Linux without an AppIndicator library.
-  ll_tray_available() != 0
+  when supported: native.available() else: false
 
 proc installTray*(view: Webview; appName, iconPng: string; onCommand: proc (cmd: MenuCommand)) =
   ## Hooks up the window; the icon appears once `setTrayEnabled(true)`.
-  handler = onCommand
-  ll_tray_install(view.nativeWindow, appName.cstring,
-                  (if iconPng.len > 0: unsafeAddr iconPng[0] else: nil), iconPng.len.clong, onTray)
+  ## `iconPng` is for Linux, which needs a picture file.
+  when supported: native.install(view.nativeWindow, appName, iconPng, onCommand)
 
 proc setTrayEnabled*(on: bool) =
+  ## Turning it off while the window is hidden shows the window again, so the
+  ## app can't end up with no way back.
   if on != enabled:
     enabled = on
-    ll_tray_set_enabled(on.cint)
+    when supported: native.setEnabled(on)
 
 proc trayEnabled*(): bool = enabled
 
 proc updateTray*(title, tooltip: string; cells: openArray[TrayCell]; lines: openArray[string];
                  paused: bool) =
   ## `cells` are what macOS draws in the menu bar; `title` is the same as plain
-  ## text, for Linux panels and VoiceOver.
+  ## text, for Linux panels and VoiceOver. `tooltip` is one line, for Windows.
+  ## `lines` are the read-only summary at the top of the tray menu.
   if not enabled: return
-  when defined(macosx):
-    var c: seq[CTrayCell]
-    for x in cells:
-      c.add CTrayCell(top: x.top.cstring, bottom: x.bottom.cstring, rates: x.rates.cint)
-    ll_tray_set_cells((if c.len > 0: addr c[0] else: nil), c.len.cint)
-  let arr = allocCStringArray(lines)
-  defer: deallocCStringArray(arr)
-  ll_tray_update(title.cstring, tooltip.cstring, arr, lines.len.cint, paused.cint)
+  when supported: native.update(title, tooltip, cells, lines, paused)
 
 proc updatePanel*(kind: PanelKind; p: Panel) =
   ## What a click on a reading shows (macOS only).
@@ -128,4 +100,7 @@ proc netPanelOpen*(): bool {.nimcall, gcsafe.} =
   ## Safe from any thread.
   when defined(macosx): ll_panel_open_kind() == ord(pkNet) else: false
 
-proc removeTray*() = ll_tray_remove()
+proc removeTray*() =
+  ## Before exit: Windows otherwise leaves a dead icon behind until the mouse
+  ## passes over it.
+  when supported: native.remove()

@@ -45,8 +45,8 @@ void ll_panel_update(int kind, const ll_panel_data *p);
 #ifdef __OBJC__
 #import <Cocoa/Cocoa.h>
 /* anchor: the reading, in screen coordinates. Opens its panel under it, or
- * closes it when open. The blocks run for the buttons in the header. */
-void ll_panel_toggle(int kind, NSRect anchor, void (^on_window)(void), void (^on_settings)(void));
+ * closes it when open. The callbacks run for the buttons in the header. */
+void ll_panel_toggle(int kind, NSRect anchor, void (*on_window)(void), void (*on_settings)(void));
 void ll_panel_close(void);
 #endif
 

@@ -186,10 +186,10 @@ Linux app indicator, with a menu showing CPU, memory, GPU and network at a
 glance, plus Show / Pause / Quit. Optionally keep running when the window is
 closed, and reopen it from the tray.
 
-Done: `src/loadline/tray.nim` with `native/tray_macos.m` (NSStatusItem; the
-app leaves the Dock while the window is closed), `tray_windows.c`
-(`Shell_NotifyIconW`, tooltip with CPU and memory) and `tray_gtk.c`
-(AppIndicator, loaded with `dlopen` so it stays optional). Off by default; a
+Done: `src/loadline/tray.nim` with `native/tray_macos.nim` (NSStatusItem; the
+app leaves the Dock while the window is closed), `tray_windows.nim`
+(`Shell_NotifyIconW`, tooltip with CPU and memory) and `tray_gtk.nim`
+(AppIndicator, loaded at run time so it stays optional). Off by default; a
 setting turns it on.
 
 Known limitation: GNOME shows AppIndicators only with the AppIndicator

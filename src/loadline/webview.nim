@@ -39,6 +39,7 @@ elif defined(linux) or defined(bsd):
     gtkPkgs = findPkg()
     gtkCflags = staticExec("pkg-config --cflags " & gtkPkgs).strip
     gtkLibs = staticExec("pkg-config --libs " & gtkPkgs).strip
+    gtk4* = gtkPkgs.startsWith("gtk4")
   {.passC: gtkCflags.}
   {.passL: gtkLibs & " -lstdc++ -ldl".}
   {.compile(vendorDir & "/webview.cc", cxxFlags & " " & gtkCflags).}

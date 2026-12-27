@@ -45,8 +45,8 @@ static LLPanelWindow *ll_panel;
 static NSScrollView *ll_scroll;
 static NSRect ll_anchor;
 static NSMutableArray *ll_monitors, *ll_observers;
-static void (^ll_on_window)(void);
-static void (^ll_on_settings)(void);
+static void (*ll_on_window)(void);
+static void (*ll_on_settings)(void);
 
 static NSColor *ll_color(int c) {
   switch (c) {
@@ -529,16 +529,15 @@ void ll_panel_close(void) {
   [ll_observers removeAllObjects];
 }
 
-void ll_panel_toggle(int kind, NSRect anchor, void (^on_window)(void), void (^on_settings)(void)) {
+void ll_panel_toggle(int kind, NSRect anchor, void (*on_window)(void), void (*on_settings)(void)) {
   BOOL same = ll_panel.visible && ll_shown == kind;
   ll_panel_close();
   if (same || !ll_data[kind]) return;   /* no data before the first sample */
   if (!ll_view) ll_view = [[LLPanelView alloc] initWithFrame:NSMakeRect(0, 0, LL_W, 100)];
   if (!ll_panel) ll_build_panel();
   if (!ll_monitors) ll_monitors = [NSMutableArray new], ll_observers = [NSMutableArray new];
-  [ll_on_window release], [ll_on_settings release];
-  ll_on_window = [on_window copy];
-  ll_on_settings = [on_settings copy];
+  ll_on_window = on_window;
+  ll_on_settings = on_settings;
   ll_anchor = anchor;
   ll_shown = kind;
   ll_view.data = ll_data[kind];

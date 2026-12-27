@@ -202,7 +202,7 @@ proc onMenuCommand(cmd: MenuCommand) =
   of mcInterval2000: llCommand("interval:2000")
   of mcInterval5000: llCommand("interval:5000")
   of mcQuit: view.terminate()
-  of mcNone, mcAbout: discard
+  of mcNone, mcAbout, mcShow: discard
 
 # ---------------------------------------------------------------- main
 

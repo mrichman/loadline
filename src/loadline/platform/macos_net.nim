@@ -6,19 +6,21 @@
 ## connection, and the public address comes from its "trace" page, which
 ## echoes the caller's address and country. Nothing about the user is sent.
 ##
-## The trace page is the one thing fetched in Objective-C (c/macos_trace.m):
-## Nim's own HTTPS client needs OpenSSL, which macOS doesn't come with.
+## The trace page is fetched with NSURLConnection: Nim's own HTTPS client
+## needs OpenSSL, which macOS doesn't come with. It is deprecated in favor of
+## NSURLSession, but that one only answers through Objective-C blocks.
 
 import std/[monotimes, nativesockets, net, posix, strutils, times]
 import ../types
-import corefoundation
+import corefoundation, objc
 
-{.compile: "c/macos_trace.m".}
 {.passL: "-framework Foundation -framework SystemConfiguration".}
 
 const
   resolver4 = "1.1.1.1"
   resolver6 = "2606:4700:4700::1111"
+  traceUrls = [cstring("https://" & resolver4 & "/cdn-cgi/trace"),
+               cstring("https://[" & resolver6 & "]/cdn-cgi/trace")]
   scHeader = "<SystemConfiguration/SystemConfiguration.h>"
 
 type
@@ -32,7 +34,9 @@ type
     ifa_flags: cuint
     ifa_addr: ptr SockAddr
 
-  TracePages = array[2, array[1024, char]]
+  Fetch = object
+    url: cstring
+    page: array[1024, char]   # zero-terminated; empty if it failed
 
 var
   IFF_UP {.importc, header: "<net/if.h>".}: cuint
@@ -48,7 +52,6 @@ proc SCNetworkInterfaceGetBSDName(i: CFTypeRef): CFTypeRef
 proc SCNetworkInterfaceGetLocalizedDisplayName(i: CFTypeRef): CFTypeRef
 proc SCNetworkInterfaceGetHardwareAddressString(i: CFTypeRef): CFTypeRef
 {.pop.}
-proc ll_net_trace(pages: ptr TracePages) {.importc, cdecl.}
 
 proc defaultRoute(): string =
   ## The interface that carries the default route, such as "en0"; "" offline.
@@ -118,11 +121,30 @@ proc parseTrace*(page: string): PublicIp =
     if line.startsWith("ip="): result.address = line[3 .. ^1]
     elif line.startsWith("loc="): result.country = line[4 .. ^1]
 
+proc fetch(f: ptr Fetch) {.thread.} =
+  const ignoreCache = 1'u   # NSURLRequestReloadIgnoringLocalCacheData
+  autoreleasePool:
+    let url = objcClass("NSURL").get("URLWithString:",
+      objcClass("NSString").get("stringWithUTF8String:", f.url))
+    let request = objcClass("NSMutableURLRequest").get(
+      "requestWithURL:cachePolicy:timeoutInterval:", url, ignoreCache, 4.0)
+    request.call("setHTTPShouldHandleCookies:", false)
+    request.call("setValue:forHTTPHeaderField:", nsString"network-monitor", nsString"User-Agent")
+    var response: ObjcId
+    let data = objcClass("NSURLConnection").get(
+      "sendSynchronousRequest:returningResponse:error:", request, addr response, pointer(nil))
+    if not data.isNil and response.send(int, "statusCode") == 200:
+      data.call("getBytes:length:", pointer(addr f.page), uint(f.page.len - 1))
+
 proc publicAddresses*(): seq[PublicIp] =
   ## As seen from outside, over IPv4 and then IPv6, leaving out what there is
-  ## no connection for. Takes up to 5 seconds.
-  var pages: TracePages
-  ll_net_trace(addr pages)
-  for page in pages.mitems:
-    let ip = parseTrace($cast[cstring](addr page[0]))
+  ## no connection for. Takes about 4 seconds at most.
+  var fetches: array[2, Fetch]
+  var threads: array[2, Thread[ptr Fetch]]
+  for i, url in traceUrls:
+    fetches[i].url = url
+    createThread(threads[i], fetch, addr fetches[i])
+  joinThreads(threads)
+  for f in fetches.mitems:
+    let ip = parseTrace($cast[cstring](addr f.page))
     if ip.address.len > 0: result.add ip

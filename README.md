@@ -141,22 +141,27 @@ src/
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     procactions.nim         Quit, Force Quit and Reveal, with their safety checks
     winres.nim              Windows: icon, manifest and version info compiled into the .exe
-    native/                 menu_*.{m,c} and tray_*.{m,c} for macOS, GTK and Win32;
-                            panel_macos.m (the menu bar panels)
+    native/
+      menu_macos.nim  menu_windows.nim  menu_gtk.nim   the menu bar on each OS
+      tray_macos.nim  tray_windows.nim  tray_gtk.nim   the tray / menu bar icon
+      win32.nim  gtk.nim    the parts of those two APIs they use
+      commands.nim          menu commands, shared by all of them
+      panel_macos.m         the macOS menu bar panels (Objective-C)
     platform/
       macos.nim  linux.nim  windows.nim          CPU, memory, disks, network, processes
       macos_cpu.nim  linux_cpu.nim  windows_cpu.nim   core types, clock speed, temperature
       macos_gpu.nim  linux_gpu.nim  windows_gpu.nim   GPUs
       macos_disk.nim        startup drive activity, temperature and wear
       macos_net.nim         interface, latency and public address for netinfo.nim
-      corefoundation.nim  iokit.nim  objc.nim    macOS objects with Nim destructors, Objective-C calls
+      corefoundation.nim  iokit.nim   macOS objects with Nim destructors
+      objc.nim              calls Objective-C, and defines Objective-C classes in Nim
       pdh.nim               Windows performance counters
-      c/macos_trace.m       the HTTPS request behind macos_net.nim
   ui/
     index.html  styles.css  charts.js  app.js
     api.d.ts                generated TypeScript types of the Nim ⇄ page API (do not edit)
 tests/tsysinfo.nim          backend sanity tests (run in CI on all three OSes)
 tests/tsensors.nim          decoding of sensor data, with made-up input
+tests/tnative.nim           the native menus and tray icon, on a hidden window
 tests/ttraytext.nim         tray text formatting
 tests/tpanel.nim            contents of the menu bar panels
 tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
@@ -465,9 +470,10 @@ small.
 
 ### What Nim costs
 
-- **Smaller ecosystem.** There's no Tauri equivalent, so about 1,900 lines of
-  C and Objective-C (`src/loadline/native/`) cover the menus, the tray and the
-  macOS menu bar panels. The sensors are all read from Nim.
+- **Smaller ecosystem.** There's no Tauri equivalent, so the menus, the tray
+  icon and the sensors are written against each system's own API, in Nim. Only
+  the macOS menu bar panels are still Objective-C, about 600 lines
+  (`src/loadline/native/panel_macos.m`).
 - **Weaker tooling.** Editor support (nimsuggest) is less polished than
   rust-analyzer or gopls.
 - **Fewer people know it.** That matters for contributions and hiring.
