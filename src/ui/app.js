@@ -677,6 +677,28 @@ function selectProc(p) {
   }
 }
 
+// ---- maximizing the card to the whole window
+
+let scrollBeforeMax = 0;
+
+/** @param {boolean} on */
+function setProcsMaximized(on) {
+  const card = document.querySelector(".procs");
+  if (card.classList.contains("maximized") === on) return;
+  if (on) scrollBeforeMax = window.scrollY;
+  card.classList.toggle("maximized", on);
+  document.documentElement.classList.toggle("has-maximized", on);
+  // Nothing behind the card should take keyboard focus.
+  for (const el of document.querySelectorAll(".topbar, .grid > .card:not(.procs)")) el.inert = on;
+  const label = on ? "Restore" : "Maximize";
+  $("procMax").title = on ? `${label} (Esc)` : label;
+  $("procMax").setAttribute("aria-label", `${label} Processes`);
+  // The page is shorter without the card, which moves the scroll position.
+  if (!on) window.scrollTo(0, scrollBeforeMax);
+}
+const procsMaximized = () => document.querySelector(".procs").classList.contains("maximized");
+$("procMax").addEventListener("click", () => setProcsMaximized(!procsMaximized()));
+
 const procByPid = (pid) => state.last?.procs.find((p) => p.pid === pid) ?? null;
 
 $("procBody").addEventListener("click", (e) => {
@@ -731,6 +753,7 @@ for (const b of document.querySelectorAll('[data-view="procView"] button')) {
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]") || e.target instanceof HTMLInputElement) return;
   if (e.key === "Escape" && !$("procMenu").hidden) { hideProcMenu(); return; }
+  if (e.key === "Escape" && !state.selected) { setProcsMaximized(false); return; }
   if (!state.selected) return;
   if (e.key === "Escape") selectProc(null);
   else if (e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey))) {

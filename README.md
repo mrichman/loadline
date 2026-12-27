@@ -51,7 +51,8 @@ local web server and no Node.js.
 - Storage volumes with usage bars that turn amber at 75% and red at 90%. On macOS, free
   space includes what the system can purge on demand, as in Finder.
 - Process table you can filter (`⌘F` / `Ctrl F`) and sort, with per-process CPU % (100% = one core),
-  memory and disk I/O, as a list or a parent/child tree
+  memory and disk I/O, as a list or a parent/child tree. The button beside its title makes it
+  fill the window; `Esc` restores it.
 - Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
   toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
 - Light, dark or system theme. The native title bar matches the chosen theme on all three OSes

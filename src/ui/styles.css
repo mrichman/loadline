@@ -419,6 +419,24 @@ kbd {
   background: var(--surface);
 }
 
+/* Maximized: the card covers the whole window and the table takes what's left. */
+.procs.maximized {
+  position: fixed; inset: 0; z-index: 20;
+  border: 0; border-radius: 0; box-shadow: none;
+}
+.procs.maximized .table-wrap { max-height: none; flex: 1; min-height: 0; }
+.has-maximized { overflow: hidden; }
+
+.title-row { display: flex; align-items: center; gap: 6px; }
+.title-btn {
+  appearance: none; border: 0; background: none; padding: 0; cursor: pointer;
+  width: 22px; height: 22px; margin: -2px 0; border-radius: 6px; color: var(--text-3);
+  display: inline-grid; place-items: center;
+}
+.title-btn:hover { background: var(--hover); color: var(--text); }
+.title-btn svg { width: 14px; height: 14px; }
+.procs:not(.maximized) .i-restore, .procs.maximized .i-max { display: none; }
+
 .table-wrap { max-height: 420px; overflow: auto; margin: 0 -20px -18px; border-top: 1px solid var(--border); }
 .proc-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .proc-table th {
