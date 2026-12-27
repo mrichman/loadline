@@ -497,6 +497,19 @@ kbd {
 .chip-btn:hover:not(:disabled), .secondary:hover { border-color: var(--text-3); }
 .chip-btn:disabled { opacity: .45; cursor: default; }
 .chip-btn.danger:not(:disabled) { color: var(--crit); }
+.chip-btn.toggle[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--cpu) 18%, transparent);
+  border-color: color-mix(in srgb, var(--cpu) 55%, var(--border));
+}
+
+/* a process's command line, below its name; in full when selected */
+.cmd {
+  margin-top: 2px; color: var(--text-3); font: 11px/1.45 var(--mono);
+  overflow: hidden; text-overflow: ellipsis;
+}
+.cmd.indent { padding-left: 20px; }
+.selected .cmd { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; color: var(--text-2); }
+
 .primary.danger { background: var(--crit); }
 
 .confirm form > p { margin: 0; line-height: 1.5; }

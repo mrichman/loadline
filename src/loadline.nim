@@ -21,7 +21,7 @@
 
 import std/[os, parseopt, strutils]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, panel, netinfo, winres, tui, serve, procactions]
+                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -64,6 +64,7 @@ type
     tempUnit: Option[TempUnit]    ## none: the page picks one from the locale
     tray: bool                    ## icon in the menu bar / tray; closing hides the window
     trayItems: TrayItems          ## the readings it shows
+    showCommands: bool            ## command lines in the process list
 
   UiState = object
     ## What the page tells Nim whenever it changes: drives the sampler, the
@@ -153,6 +154,10 @@ proc quitProcess(pid: int; name: string; force: bool): ActionResult {.api.} =
 proc revealProcess(pid: int; name: string): ActionResult {.api.} =
   ## Shows the process's program file in Finder / Explorer / the file manager.
   showProgramFile(pid, name)
+
+proc processCommands(pids: seq[int]): seq[string] {.api.} =
+  ## The full command line of each process, "" where it can't be read.
+  commandLines(pids)
 
 # ---------------------------------------------------------------- Nim → page
 

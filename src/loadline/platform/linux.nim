@@ -1,8 +1,8 @@
 ## Linux backend: everything comes from /proc plus statvfs for disk space.
 
-import std/[os, posix, strutils, sets, parseutils]
-import ../types
-import linux_gpu, linux_cpu
+import std/[options, os, posix, strutils, sets, parseutils]
+import ../[procname, types]
+import linux_gpu, linux_cpu, linux_proc
 
 proc getloadavg(loadavg: ptr cdouble; nelem: cint): cint {.importc, header: "<stdlib.h>".}
 
@@ -125,25 +125,16 @@ proc readProcs(r: var Reading) =
     var pid: int
     if parseInt(pidStr, pid) != pidStr.len: continue
     inc r.procCount
-    let stat = readFileSafe(path / "stat")
-    # The command name is in parentheses and may itself contain ") ".
-    let open = stat.find('(')
-    let close = stat.rfind(')')
-    if open < 0 or close < open: continue
-    let f = stat[close + 2 .. ^1].splitWhitespace   # f[0] is field 3 (state)
-    if f.len < 22: continue
-    let ticks = parseBiggestUInt(f[11]).float + parseBiggestUInt(f[12]).float
-    var p = ProcReading(pid: pid, ppid: parseInt(f[1]), name: stat[open + 1 ..< close],
-                        cpuSeconds: ticks / clockTicks,
-                        rssBytes: parseBiggestUInt(f[21]).uint64 * pageSize)
-    # /proc/<pid>/io is readable only for one's own processes (or as root).
-    # read_bytes / write_bytes count what reached the storage layer.
-    for line in readFileSafe(path / "io").splitLines:
-      if line.startsWith("read_bytes: "):
-        p.readBytes = parseBiggestUInt(line[12 .. ^1]).uint64
-        p.ioKnown = true
-      elif line.startsWith("write_bytes: "):
-        p.writeBytes = parseBiggestUInt(line[13 .. ^1]).uint64
+    let stat = parseStat(readFileSafe(path / "stat"))
+    if stat.isNone: continue
+    let st = stat.get
+    var p = ProcReading(pid: pid, ppid: st.ppid, name: fullName(pid, st.name),
+                        cpuSeconds: st.ticks.float / clockTicks, rssBytes: st.rssPages * pageSize)
+    # Readable only for one's own processes (or as root).
+    let io = parseIo(readFileSafe(path / "io"))
+    if io.isSome:
+      p.ioKnown = true
+      (p.readBytes, p.writeBytes) = io.get
     r.procs.add p
 
 proc reading*(): Reading =

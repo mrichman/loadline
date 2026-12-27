@@ -4,7 +4,7 @@
 ## checks every field access against the real struct layout.
 
 import std/[options, posix, strutils, times]
-import ../types
+import ../[procname, types]
 import macos_gpu, macos_cpu, macos_disk
 
 {.emit: """/*INCLUDESECTION*/
@@ -107,7 +107,6 @@ proc getloadavg(loadavg: ptr cdouble; nelem: cint): cint {.importc, header: "<st
 proc proc_listallpids(buffer: pointer; buffersize: cint): cint {.importc, nodecl.}
 proc proc_pidinfo(pid, flavor: cint; arg: uint64; buffer: pointer;
                   buffersize: cint): cint {.importc, nodecl.}
-proc proc_name(pid: cint; buffer: pointer; buffersize: uint32): cint {.importc, nodecl.}
 proc proc_pid_rusage(pid, flavor: cint; buffer: ptr pointer): cint {.importc, nodecl.}
 
 let host = mach_host_self()   # cached: every call allocates a send right
@@ -233,7 +232,6 @@ proc readProcs(r: var Reading) =
     pids.setLen(pids.len * 2)
   r.procCount = max(n, 0)
   let nsPerTick = timebase.numer.float / max(timebase.denom, 1).float
-  var nameBuf: array[256, char]
   for i in 0 ..< max(n, 0):
     let pid = pids[i]
     if pid == 0: continue
@@ -241,10 +239,11 @@ proc readProcs(r: var Reading) =
     # Fails with EPERM for other users' processes unless running as root.
     if proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, addr all, sizeof(ProcTaskAllInfo).cint) <= 0:
       continue
-    if proc_name(pid, addr nameBuf[0], nameBuf.len.uint32) <= 0: continue
+    let name = processName(pid)
+    if name.len == 0: continue
     let ti = all.ptinfo
     var p = ProcReading(
-      pid: pid.int, ppid: all.pbsd.pbi_ppid.int, name: toStr(nameBuf),
+      pid: pid.int, ppid: all.pbsd.pbi_ppid.int, name: name,
       cpuSeconds: (ti.pti_total_user + ti.pti_total_system).float * nsPerTick / 1e9,
       rssBytes: ti.pti_resident_size)
     var ru: RusageV2

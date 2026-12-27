@@ -25,6 +25,8 @@ const api = native ? {
   quitProcess: (pid, name, force) => window.__ll_quitProcess(pid, name, force),
   /** @param {number} pid @param {string} name */
   revealProcess: (pid, name) => window.__ll_revealProcess(pid, name),
+  /** @param {number[]} pids */
+  processCommands: (pids) => window.__ll_processCommands(pids),
 } : createMockBackend();
 
 // What the tray icon is called where it lives.
@@ -67,7 +69,8 @@ const state = {
   // right theme is applied on the very first paint.
   /** @type {Settings} */
   settings: Object.assign({ theme: "system", interval: 1000, tempUnit: null, tray: false,
-                            trayItems: { cpu: true, ram: true, ssd: true, net: true } },
+                            trayItems: { cpu: true, ram: true, ssd: true, net: true },
+                            showCommands: false },
                           window.__LL_SETTINGS__ || {}),
   paused: false,
   /** @type {Snapshot | null} */
@@ -558,7 +561,49 @@ function compareProcs(a, b) {
   return asc ? r : -r;
 }
 
-const matches = (p, f) => p.name.toLowerCase().includes(f) || String(p.pid).startsWith(f);
+const matches = (p, f) => p.name.toLowerCase().includes(f) || String(p.pid).startsWith(f) ||
+  (state.settings.showCommands && (commandOf(p) ?? "").toLowerCase().includes(f));
+
+// ---- command lines, asked for once per process and only while they are shown
+
+/** @type {Map<number, {name: string, text: string | null}>}  by PID; null: on its way */
+const commands = new Map();
+/** The command line, "" if it can't be read, or null if it isn't known yet. */
+function commandOf(p) {
+  const c = commands.get(p.pid);
+  return c && c.name === p.name ? c.text : null;   // PIDs get reused
+}
+
+/** Fetches the ones still missing for `procs`, then calls `done`. */
+async function loadCommands(procs, done) {
+  const missing = procs.filter((p) => commands.get(p.pid)?.name !== p.name);
+  if (!missing.length) return;
+  const asked = missing.map((p) => ({ name: p.name, text: null }));
+  missing.forEach((p, i) => commands.set(p.pid, asked[i]));
+  try {
+    const texts = await api.processCommands(missing.map((p) => p.pid));
+    asked.forEach((c, i) => { c.text = texts[i] ?? ""; });
+  } catch (_) {
+    asked.forEach((c) => { c.text = ""; });
+  }
+  done();
+}
+
+function forgetExitedCommands(procs) {
+  const alive = new Set(procs.map((p) => p.pid));
+  for (const pid of commands.keys()) if (!alive.has(pid)) commands.delete(pid);
+}
+
+function setShowCommands(on) {
+  state.settings.showCommands = on;
+  $("procCommands").setAttribute("aria-pressed", String(on));
+  $("procFilter").placeholder = on ? "Name, PID, command" : "Filter by name or PID";
+  renderProcs();
+}
+$("procCommands").addEventListener("click", () => {
+  setShowCommands(!state.settings.showCommands);
+  saveSettings();
+});
 
 /** The rows to show, in order: `depth` and `kids` are for the tree view. */
 function procRows(procs) {
@@ -607,6 +652,11 @@ function renderProcs() {
   const s = state.last;
   if (!s) return;
   const { key, asc } = state.sort;
+  const showCommands = state.settings.showCommands;
+  if (showCommands) {
+    forgetExitedCommands(s.procs);
+    loadCommands(s.procs, renderProcs);
+  }
   const rows = procRows(s.procs);
   state.rowPids = rows.map((r) => r.p.pid);
 
@@ -628,7 +678,7 @@ function renderProcs() {
       tr = document.createElement("tr");
       tr.innerHTML = '<td class="col-name"><div class="tree-name">' +
         '<button type="button" class="twisty" tabindex="-1" aria-label="Show or hide child processes">▶</button>' +
-        "<span></span></div></td><td class=\"num pid\"></td>" +
+        "<span></span></div><div class=\"cmd\" hidden></div></td><td class=\"num pid\"></td>" +
         '<td class="num"><div class="cpu-cell"><span class="mini"><i></i></span><b></b></div></td>' +
         '<td class="num"></td><td class="num"></td>';
       body.appendChild(tr);
@@ -644,6 +694,16 @@ function renderProcs() {
     const name = td[0].querySelector("span");
     name.textContent = p.name;
     td[0].title = tree && kids > 0 && !open ? `${p.name} (${kids} hidden)` : p.name;
+    const cmd = td[0].querySelector(".cmd");
+    cmd.hidden = !showCommands;
+    if (showCommands) {
+      const text = commandOf(p);
+      // Only on a change, which keeps the scroll position of a long one.
+      const shown = text === null ? "…" : text || "Not readable for this process";
+      if (cmd.textContent !== shown) cmd.textContent = shown;
+      cmd.classList.toggle("indent", tree);
+      if (text) td[0].title = text;
+    }
     td[1].textContent = p.pid;
     // Like `top`, 100% is one full core; the bar caps there.
     tr.querySelector(".mini i").style.width = `${Math.min(100, p.cpu)}%`;
@@ -815,6 +875,10 @@ async function procAction(action) {
   try {
     if (action === "copyPid") {
       if (copyText(String(pid))) toast(`Copied PID ${pid}`);
+    } else if (action === "copyCommand") {
+      const [text] = await api.processCommands([pid]);
+      if (!text) toast(`${name}'s command line can't be read`, true);
+      else if (copyText(text)) toast(`Copied ${name}'s command line`);
     } else if (action === "reveal") {
       const r = await api.revealProcess(pid, name);
       if (!r.ok) toast(`Couldn't show ${name}: ${r.message}`, true);
@@ -847,6 +911,7 @@ async function procAction(action) {
   setSegmented("interval", state.settings.interval);
   setSegmented("tempUnit", state.settings.tempUnit);
   setSegmented("tray", state.settings.tray);
+  setShowCommands(Boolean(state.settings.showCommands));
   try {
     const [info, app] = await Promise.all([api.systemInfo(), api.appInfo()]);
     renderStatic(info, app);
@@ -893,6 +958,11 @@ function createMockBackend() {
     quitProcess: async (pid, name, force) => (name === "kernel_task"
       ? { ok: false, message: "That is a core system process." }
       : { ok: true, message: "" }),
+    processCommands: async (pids) => pids.map((pid) => {
+      const name = procs.find((p) => p.pid === pid)?.name;
+      return !name || name === "kernel_task" ? "" : `/Applications/${name}.app/Contents/MacOS/${name} ` +
+        "--type=renderer --lang=en-US --user-data-dir='/Users/me/Library/Application Support/Example' ".repeat(pid % 5);
+    }),
     revealProcess: async () => ({ ok: false, message: "Not available in the browser preview." }),
     // Stands in for the sampler thread: pushes a mock sample every interval.
     setUiState: async (st) => {

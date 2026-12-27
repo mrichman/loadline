@@ -52,7 +52,8 @@ local web server and no Node.js.
   space includes what the system can purge on demand, as in Finder.
 - Process table you can filter (`⌘F` / `Ctrl F`) and sort, with per-process CPU % (100% = one core),
   memory and disk I/O, as a list or a parent/child tree. The button beside its title makes it
-  fill the window; `Esc` restores it.
+  fill the window; `Esc` restores it. _Command line_ adds each process's full command, which the
+  filter then searches too.
 - Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
   toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
 - Light, dark or system theme. The native title bar matches the chosen theme on all three OSes
@@ -141,6 +142,8 @@ src/
     tui.nim  tuiview.nim    terminal dashboard: terminal I/O, and the frames it draws
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     procactions.nim         Quit, Force Quit and Reveal, with their safety checks
+    cmdline.nim             command lines of processes, for the process list
+    procname.nim            full process names, which macOS and Linux cut short
     winres.nim              Windows: icon, manifest and version info compiled into the .exe
     native/
       menu_macos.nim  menu_windows.nim  menu_gtk.nim   the menu bar on each OS

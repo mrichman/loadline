@@ -6,6 +6,9 @@
 ## user clicked may have exited before they confirmed.
 
 import std/[os, strutils]
+when not defined(windows):
+  import procname
+  export processName, programPath
 
 type
   ActionResult* = object
@@ -27,21 +30,6 @@ when defined(macosx):
   {.passL: "-framework AppKit".}
   import std/[options, posix]
   import platform/objc
-  proc proc_name(pid: cint; buffer: pointer; size: uint32): cint {.importc, header: "<libproc.h>".}
-  proc proc_pidpath(pid: cint; buffer: pointer; size: uint32): cint {.importc, header: "<libproc.h>".}
-
-  proc processName*(pid: int): string =
-    var buf: array[256, char]
-    let n = proc_name(pid.cint, addr buf[0], buf.len.uint32)
-    if n > 0: result = newString(n); copyMem(addr result[0], addr buf[0], n)
-
-  proc programPath*(pid: int): string =
-    var buf: array[4096, char]   # PROC_PIDPATHINFO_MAXSIZE
-    let n = proc_pidpath(pid.cint, addr buf[0], buf.len.uint32)
-    if n <= 0: return ""
-    result = newString(n)
-    copyMem(addr result[0], addr buf[0], n)
-
   proc askToQuit(pid: int): Option[bool] =
     ## Asks a GUI app to quit the way the Dock does (an Apple Event), so it can
     ## offer to save documents. False when the app refused, none when the
@@ -63,20 +51,6 @@ when defined(macosx):
 
 elif defined(linux):
   import std/[osproc, posix]
-
-  proc processName*(pid: int): string =
-    # Same source as the process list: the command name in /proc/<pid>/stat.
-    try:
-      let stat = readFile("/proc/" & $pid & "/stat")
-      let (a, b) = (stat.find('('), stat.rfind(')'))
-      if a >= 0 and b > a: result = stat[a + 1 ..< b]
-    except IOError: discard
-
-  proc programPath*(pid: int): string =
-    try:
-      result = expandSymlink("/proc/" & $pid & "/exe")
-      result.removeSuffix(" (deleted)")
-    except OSError: discard
 
 elif defined(windows):
   import std/widestrs

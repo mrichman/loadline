@@ -217,6 +217,8 @@
             <button type="button" role="radio" data-value="list" aria-checked="true">List</button>
             <button type="button" role="radio" data-value="tree" aria-checked="false">Tree</button>
           </div>
+          <button type="button" class="chip-btn toggle" id="procCommands" aria-pressed="false"
+                  title="Show each process's full command line">Command line</button>
           <label class="search">
             <svg viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="M20 20l-4-4"/></svg>
             <input id="procFilter" type="search" placeholder="Filter by name or PID" autocomplete="off" spellcheck="false">
@@ -319,6 +321,7 @@
     <li class="sep" role="separator"></li>
     <li><button type="button" role="menuitem" data-action="reveal" data-reveal-label>Show in Finder</button></li>
     <li><button type="button" role="menuitem" data-action="copyPid">Copy PID</button></li>
+    <li><button type="button" role="menuitem" data-action="copyCommand">Copy Command Line</button></li>
   </menu>
 
   <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>

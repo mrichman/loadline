@@ -38,6 +38,7 @@ interface Settings {
   tempUnit: TempUnit | null;
   tray: boolean;
   trayItems: TrayItems;
+  showCommands: boolean;
 }
 
 interface UiState {
@@ -161,6 +162,7 @@ interface Window {
   __ll_setUiState(state: UiState): Promise<null>;
   __ll_quitProcess(pid: number, name: string, force: boolean): Promise<ActionResult>;
   __ll_revealProcess(pid: number, name: string): Promise<ActionResult>;
+  __ll_processCommands(pids: number[]): Promise<string[]>;
   llOnSample?(snapshot: Snapshot): void;
   llCommand?(command: string): void;
 }
