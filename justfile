@@ -61,6 +61,7 @@ check:
     nim check --hints:off src/loadline.nim
     nim check --hints:off tools/make_icon.nim
     nim check --hints:off tools/make_lockup.nim
+    nim check --hints:off tools/preview.nim
 
 # Regenerate src/ui/api.d.ts from the {.api.}/{.jsEvent.} procs
 [unix]
@@ -97,16 +98,8 @@ webview2:
     nimble webview2
 
 # Serve src/ui with mock data for UI work in a normal browser
-[unix]
 preview port="8000":
-    @echo "http://127.0.0.1:{{ port }}/  (Ctrl-C to stop)"
-    cd src/ui && python3 -m http.server {{ port }} --bind 127.0.0.1
-
-# Serve src/ui with mock data for UI work in a normal browser
-[windows]
-preview port="8000":
-    Write-Host "http://127.0.0.1:{{ port }}/  (Ctrl-C to stop)"
-    Set-Location src/ui; python -m http.server {{ port }} --bind 127.0.0.1
+    nim r --hints:off tools/preview.nim {{ port }}
 
 # Regenerate assets/icon.svg, icon.png, icon.ico and AppIcon.icns
 icon:

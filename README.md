@@ -172,6 +172,7 @@ tools/                      plain Nim, no packages needed:
   logo.nim                  the logo's geometry, colors and SVG, shared by both
   png.nim                   PNG encoder with its own DEFLATE, and image scaling
   opentype.nim              glyph outlines and kerning from an .otf font
+  preview.nim               serves src/ui with mock data for a browser (`just preview`)
 ```
 
 ### How Nim and the UI talk
@@ -205,7 +206,7 @@ At compile time the HTML, CSS and JS are inlined into one document with
 in an ordinary browser:
 
 ```sh
-cd src/ui && python3 -m http.server 8000   # open http://localhost:8000
+just preview     # http://127.0.0.1:8000, or `just preview 9000` for another port
 ```
 
 In a browser, `app.js` uses a mock backend with generated data; the status pill
