@@ -1,4 +1,4 @@
-## The native menu bar and tray icon, driven the way the OS drives them. A
+## The native menu bar, tray icon and panels, driven the way the OS drives them. A
 ## real (hidden) window is made where the test can have one: always on macOS
 ## and Windows, on Linux only with a display.
 
@@ -30,7 +30,9 @@ suite "commands":
       check intervalCommand(ms) == command
 
 when defined(macosx):
-  import ../src/loadline/platform/objc
+  import std/[options, strutils]
+  import ../src/loadline/[panel, platform/objc]
+  import ../src/loadline/native/[cocoa, panel_macos]
   import ../src/loadline/native/menu_macos as menubar
 
   suite "Objective-C runtime":
@@ -56,7 +58,6 @@ when defined(macosx):
       autoreleasePool: check nsString("\xFF").send(uint, "length") == 0
 
   suite "macOS menu bar":
-    let app = objcClass("NSApplication").get("sharedApplication")
     menubar.install(nil, nil, about, record)
 
     iterator items(menu: ObjcId): ObjcId =
@@ -69,7 +70,7 @@ when defined(macosx):
         if not submenu.isNil: result.add allItems(submenu)
 
     proc ownItems(): seq[(MenuCommand, ObjcId)] =
-      for item in allItems(app.get("mainMenu")):
+      for item in allItems(app().get("mainMenu")):
         if item.send(Sel, "action") == sel"command:":
           result.add (toCommand(item.send(int, "tag")), item)
 
@@ -89,6 +90,59 @@ when defined(macosx):
         check item.get("target").send(bool, "validateMenuItem:", item)
         check (item.send(int, "state") == 1) == (command in {mcThemeDark, mcInterval5000})
         if command == mcPause: check $item.get("title").send(cstring, "UTF8String") == "Resume Updates"
+
+  suite "macOS menu bar panels":
+    let anchor = NSRect(x: 400, y: 600, w: 50, h: 22)
+    var pressed: string
+    proc toggle(kind: PanelKind) =
+      panel_macos.toggle(kind, anchor, proc () = (pressed.add "window "),
+                         proc () = (pressed.add "settings "))
+    proc panelView(): ObjcId =
+      for w in app().get("windows"):
+        if w.get("className").text == "LLPanelWindow":
+          return w.get("contentView").get("subviews").get("firstObject").get("documentView")
+
+    test "a panel opens once it has something to show, and closes on a second click":
+      toggle pkCpu
+      check openPanel().isNone
+      for kind in PanelKind: panel_macos.update(kind, Panel(title: $kind, total: "1%"))
+      toggle pkCpu
+      check openPanel() == some pkCpu
+      toggle pkNet   # another reading: switches
+      check openPanel() == some pkNet
+      toggle pkNet
+      check openPanel().isNone
+
+    test "every part draws, and is there for VoiceOver":
+      let row = PanelRow(label: "Label", value: "1\n2", value2: "3", symbol: "clock", color: pcRed)
+      let parts = @[PanelPart(percent: 40, color: pcBlue), PanelPart(percent: 0, color: pcGray)]
+      var p = Panel(title: "All", total: "40%", parts: parts, cores: parts, grid: parts, bar: true,
+                    history: @[1.0, 200.0, -5.0], facts: @[row], details: @[row, row], loads: @[row],
+                    sections: @[PanelSection(title: "Section", rows: @[row])], procs: @[row])
+      toggle pkRam
+      let view = panelView()
+      proc draws(): bool =
+        panel_macos.update(pkRam, p)
+        let bounds = view.send(NSRect, "bounds")
+        let image = view.get("bitmapImageRepForCachingDisplayInRect:", bounds)
+        view.call("cacheDisplayInRect:toBitmapImageRep:", bounds, image)
+        bounds.h > 300 and not image.isNil
+      autoreleasePool:
+        check draws()
+        p.rates = PanelRates(up: @[1.0, 2.0], down: @[3.0, 4.0], upPeak: "a", downPeak: "b")
+        p.speeds = @[row, row]
+        check draws()
+        let spoken = view.get("accessibilityValue").text
+        for part in ["All 40%", "Section", "Load, Label"]: check part in spoken
+
+    test "the header's buttons close it":
+      let view = panelView()
+      view.call("showWindow:", nilId)
+      check openPanel().isNone
+      toggle pkRam
+      view.call("showSettings:", nilId)
+      check openPanel().isNone
+      check pressed == "window settings "
 
 elif defined(windows):
   import std/widestrs

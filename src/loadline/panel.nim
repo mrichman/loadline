@@ -1,5 +1,5 @@
 ## Contents of the CPU, RAM, disk and network panels that open from the macOS menu bar,
-## built from a snapshot. Kept apart from the drawing (native/panel_macos.m) so they
+## built from a snapshot. Kept apart from the drawing (native/panel_macos.nim) so they
 ## can be unit tested.
 
 import std/[algorithm, math, options, sequtils, strutils]
@@ -12,11 +12,9 @@ const
 
 type
   PanelKind* = enum
-    ## Values match the LL_PANEL_* constants in native/panel.h.
     pkCpu, pkRam, pkDisk, pkNet
 
   PanelColor* = enum
-    ## Values match the LL_PC_* constants in native/panel.h.
     pcNone, pcRed, pcBlue, pcGray, pcTeal, pcIndigo, pcOrange, pcPink, pcGreen
 
   PanelRow* = object

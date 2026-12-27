@@ -144,9 +144,9 @@ src/
     native/
       menu_macos.nim  menu_windows.nim  menu_gtk.nim   the menu bar on each OS
       tray_macos.nim  tray_windows.nim  tray_gtk.nim   the tray / menu bar icon
-      win32.nim  gtk.nim    the parts of those two APIs they use
+      panel_macos.nim       the panels that open from the macOS menu bar
+      win32.nim  gtk.nim  cocoa.nim   the parts of each system's API they use
       commands.nim          menu commands, shared by all of them
-      panel_macos.m         the macOS menu bar panels (Objective-C)
     platform/
       macos.nim  linux.nim  windows.nim          CPU, memory, disks, network, processes
       macos_cpu.nim  linux_cpu.nim  windows_cpu.nim   core types, clock speed, temperature
@@ -471,9 +471,9 @@ small.
 ### What Nim costs
 
 - **Smaller ecosystem.** There's no Tauri equivalent, so the menus, the tray
-  icon and the sensors are written against each system's own API, in Nim. Only
-  the macOS menu bar panels are still Objective-C, about 600 lines
-  (`src/loadline/native/panel_macos.m`).
+  icon, the macOS menu bar panels and the sensors are written against each
+  system's own API. All of that is Nim too: the only C++ is the vendored
+  webview library.
 - **Weaker tooling.** Editor support (nimsuggest) is less polished than
   rust-analyzer or gopls.
 - **Fewer people know it.** That matters for contributions and hiring.

@@ -1,6 +1,6 @@
 ## macOS menu bar extra: an NSStatusItem showing live readings, with a menu
 ## that summarizes the latest sample. A left click on a reading opens its panel
-## (panel_macos.m) instead of the menu.
+## (panel_macos.nim) instead of the menu.
 ##
 ## While it is enabled, closing the window only hides it, and the app leaves
 ## the Dock (accessory activation policy) until the window is shown again,
@@ -10,9 +10,8 @@
 ## added to those classes.
 
 import std/math
-import commands, ../[panel, traytext], ../platform/objc
-
-{.passL: "-framework AppKit".}
+import commands, cocoa, ../[panel, traytext], ../platform/objc
+import panel_macos as detail
 
 const
   # Layout of the readings, in points.
@@ -30,20 +29,11 @@ const
   leftMouseDown = 1'u
   rightMouseDown = 3'u
   controlKey = 1'u shl 18
-  resizeBoth = 2'u or 16'u   # NSViewWidthSizable | NSViewHeightSizable
   variableLength = -1.0
 
   panelLabels: array[PanelKind, string] = ["CPU", "RAM", "SSD", ""]   # "": the network rates
 
-type PanelCallback = proc () {.cdecl.}
-
-proc ll_panel_toggle(kind: cint; anchor: NSRect; onWindow, onSettings: PanelCallback) {.importc, cdecl.}
-proc ll_panel_close() {.importc, cdecl.}
-
 var
-  NSFontAttributeName {.importc.}: ObjcId
-  NSForegroundColorAttributeName {.importc.}: ObjcId
-
   handler: CommandHandler
   window, target, menu, pauseItem, icon: ObjcId
   statusItem: ObjcId         # nil while the tray is off
@@ -53,15 +43,12 @@ var
   cells: seq[TrayCell]
   cellsView: ObjcId
 
-proc app(): ObjcId = objcClass("NSApplication").get("sharedApplication")
-proc color(name: static string): ObjcId = objcClass("NSColor").get(name)
-
-proc showWindow() {.cdecl.} =
+proc showWindow() =
   app().call("setActivationPolicy:", policyRegular)
   window.call("makeKeyAndOrderFront:", nilId)
   app().call("activateIgnoringOtherApps:", true)
 
-proc showSettings() {.cdecl.} =
+proc showSettings() =
   showWindow()   # the settings sheet is in the window
   handler(mcSettings)
 
@@ -71,7 +58,7 @@ type Style = object
   font, attributes: ObjcId
 
 proc style(size: float; color: ObjcId): Style =
-  result.font = objcClass("NSFont").get("monospacedDigitSystemFontOfSize:weight:", size, 0.0)
+  result.font = digitFont(size)
   result.attributes = nsDictionary({NSFontAttributeName: result.font,
                                     NSForegroundColorAttributeName: color})
 
@@ -166,7 +153,7 @@ proc togglePanelUnderPointer(button: ObjcId): bool =
     let anchor = button.get("window").send(NSRect, "convertRectToScreen:",
       cellsView.send(NSRect, "convertRect:toView:", column, nilId))
     if pointer.x >= anchor.x and pointer.x < anchor.x + anchor.w:
-      ll_panel_toggle(kind.cint, anchor, showWindow, showSettings)
+      detail.toggle(PanelKind(kind), anchor, showWindow, showSettings)
       return true
 
 proc newTarget(): ObjcId =
@@ -185,7 +172,7 @@ proc newTarget(): ObjcId =
          (event.send(uint, "modifierFlags") and controlKey) == 0 and
          event.get("window") == button.get("window") and togglePanelUnderPointer(button):
         return
-      ll_panel_close()
+      detail.close()
       statusItem.call("setMenu:", menu)   # with a menu set, the button opens it itself
       button.call("performClick:", nilId)
       statusItem.call("setMenu:", nilId)
@@ -197,16 +184,13 @@ proc add(menu: ObjcId; title: string; command: MenuCommand; key = ""): ObjcId {.
   result.call("setTarget:", target)
   result.call("setTag:", ord(command))
 
-proc separator(menu: ObjcId) =
-  menu.call("addItem:", objcClass("NSMenuItem").get("separatorItem"))
-
 proc buildMenu() =
   menu = objcClass("NSMenu").get("alloc").get("initWithTitle:", nsString(name))
   menu.call("setAutoenablesItems:", false)
-  menu.separator   # the summary goes above this
+  menu.addSeparator   # the summary goes above this
   menu.add "Show " & name, mcShow
   pauseItem = menu.add("Pause Updates", mcPause)
-  menu.separator
+  menu.addSeparator
   menu.add "Quit " & name, mcQuit, "q"
 
 proc hookDelegates() =
@@ -262,13 +246,12 @@ proc setEnabled*(on: bool) =
       button.call("setAction:", sel"statusClick:")
       discard button.send(int, "sendActionOn:", (1'u shl leftMouseDown) or (1'u shl rightMouseDown))
       if icon.isNil:
-        icon = objcClass("NSImage").get("imageWithSystemSymbolName:accessibilityDescription:",
-                                        nsString"waveform.path.ecg", nsString(name)).get("retain")
+        icon = symbolImage("waveform.path.ecg", nsString(name)).get("retain")
         icon.call("setTemplate:", true)
       button.call("setToolTip:", nsString(name))
       applyCells()
     elif not on and not statusItem.isNil:
-      ll_panel_close()
+      detail.close()
       cellsView.call("removeFromSuperview")
       remove()
       if not window.send(bool, "isVisible"): showWindow()

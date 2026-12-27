@@ -5,9 +5,7 @@
 ## responder chain. Check marks come from validateMenuItem:, which AppKit calls
 ## just before a menu opens.
 
-import commands, ../platform/objc
-
-{.passL: "-framework AppKit".}
+import commands, cocoa, ../platform/objc
 
 const
   # NSEventModifierFlags
@@ -15,12 +13,8 @@ const
   control = 1'u shl 18
   option = 1'u shl 19
   cmd = 1'u shl 20
-  alignCenter = when defined(arm64): 1 else: 2   # it does differ
 
 var
-  NSFontAttributeName {.importc.}: ObjcId
-  NSForegroundColorAttributeName {.importc.}: ObjcId
-  NSParagraphStyleAttributeName {.importc.}: ObjcId
   NSAboutPanelOptionApplicationIcon {.importc.}: ObjcId
   NSAboutPanelOptionApplicationName {.importc.}: ObjcId
   NSAboutPanelOptionApplicationVersion {.importc.}: ObjcId
@@ -34,11 +28,9 @@ var
   interval = mcInterval1000
   paused: bool
 
-proc app(): ObjcId = objcClass("NSApplication").get("sharedApplication")
-
 proc showAbout() =
   let style = objcClass("NSMutableParagraphStyle").get("new").get("autorelease")
-  style.call("setAlignment:", alignCenter)
+  style.call("setAlignment:", textCenter)
   let credits = objcClass("NSAttributedString").get("alloc").get("initWithString:attributes:",
     nsString(aboutInfo.comments), nsDictionary({
       NSFontAttributeName: objcClass("NSFont").get("systemFontOfSize:", 11.0),
@@ -94,9 +86,6 @@ proc addMenu(menu: ObjcId; title: string): ObjcId =
   result = newMenu(title)
   menu.item(title, nil).call("setSubmenu:", result)
 
-proc separator(menu: ObjcId) =
-  menu.call("addItem:", objcClass("NSMenuItem").get("separatorItem"))
-
 proc useIcon(png: string) =
   let data = objcClass("NSData").get("dataWithBytes:length:", png.cstring, png.len.uint)
   let icon = objcClass("NSImage").get("alloc").get("initWithData:", data).get("autorelease")
@@ -118,31 +107,31 @@ proc install*(window, widget: pointer; about: AboutInfo; onCommand: CommandHandl
 
     let main = bar.addMenu(about.name)   # AppKit shows the app name in bold here
     main.add "About " & about.name, mcAbout
-    main.separator
+    main.addSeparator
     main.add "Settings…", mcSettings, ","
-    main.separator
+    main.addSeparator
     app().call("setServicesMenu:", main.addMenu("Services"))
-    main.separator
+    main.addSeparator
     main.add "Hide " & about.name, "hide:", "h"
     main.add "Hide Others", "hideOtherApplications:", "h", cmd or option
     main.add "Show All", "unhideAllApplications:"
-    main.separator
+    main.addSeparator
     main.add "Quit " & about.name, mcQuit, "q"
 
     let edit = bar.addMenu("Edit")
     edit.add "Undo", "undo:", "z"
     edit.add "Redo", "redo:", "z", cmd or shift
-    edit.separator
+    edit.addSeparator
     edit.add "Cut", "cut:", "x"
     edit.add "Copy", "copy:", "c"
     edit.add "Paste", "paste:", "v"
     edit.add "Select All", "selectAll:", "a"
-    edit.separator
+    edit.addSeparator
     edit.add "Find Process…", mcFind, "f"
 
     let view = bar.addMenu("View")
     view.add "Pause Updates", mcPause
-    view.separator
+    view.addSeparator
     let appearance = view.addMenu("Appearance")
     appearance.add "System", mcThemeSystem
     appearance.add "Light", mcThemeLight
@@ -152,14 +141,14 @@ proc install*(window, widget: pointer; about: AboutInfo; onCommand: CommandHandl
     every.add "1 Second", mcInterval1000
     every.add "2 Seconds", mcInterval2000
     every.add "5 Seconds", mcInterval5000
-    view.separator
+    view.addSeparator
     view.add "Enter Full Screen", "toggleFullScreen:", "f", cmd or control
 
     let windows = bar.addMenu("Window")
     windows.add "Minimize", "performMiniaturize:", "m"
     windows.add "Zoom", "performZoom:"
     windows.add "Close", "performClose:", "w"
-    windows.separator
+    windows.addSeparator
     windows.add "Bring All to Front", "arrangeInFront:"
     app().call("setWindowsMenu:", windows)
 

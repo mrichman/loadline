@@ -152,12 +152,41 @@ template subclass*(name, super: string; methods: untyped): ObjcId =
     objc_registerClassPair(pointer(class))
     class
 
+# ------------------------------------------------------------------ blocks
+
+type Block = object   # the compiler's layout, see "Block Implementation Specification"
+  isa: pointer
+  flags, reserved: int32
+  invoke, descriptor: pointer
+
+var
+  globalBlockClass {.importc: "_NSConcreteGlobalBlock".}: array[32, pointer]
+  blockDescriptor = [0'u, sizeof(Block).uint]
+
+proc newBlock*[T: proc](handler: T): ObjcId =
+  ## A block (`^{ … }`) that calls a cdecl proc, whose first parameter is the
+  ## block itself. It captures nothing and is never freed: make one per proc
+  ## and keep it.
+  const isGlobal = 1'i32 shl 28
+  let b = createShared(Block)
+  b[] = Block(isa: addr globalBlockClass, flags: isGlobal, invoke: cast[pointer](handler),
+              descriptor: addr blockDescriptor)
+  ObjcId(b)
+
 # ------------------------------------------------------------------ Foundation
 
 proc nsString*(s: string): ObjcId =
   ## "" if `s` isn't valid UTF-8, since most methods can't take nil.
   result = objcClass("NSString").get("stringWithUTF8String:", s.cstring)
   if result.isNil: result = objcClass("NSString").get("string")
+
+proc text*(s: ObjcId): string =
+  ## From an NSString; "" for nil.
+  if not s.isNil: result = $s.send(cstring, "UTF8String")
+
+iterator items*(array: ObjcId): ObjcId =
+  ## Over an NSArray.
+  for i in 0'u ..< array.send(uint, "count"): yield array.get("objectAtIndex:", i)
 
 proc nsDictionary*(pairs: openArray[(ObjcId, ObjcId)]): ObjcId =
   result = objcClass("NSMutableDictionary").get("dictionary")
