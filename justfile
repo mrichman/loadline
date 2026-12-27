@@ -59,6 +59,8 @@ check:
     nim check --hints:off --os:linux tests/tprocactions.nim
     nim check --hints:off --os:windows tests/tprocactions.nim
     nim check --hints:off src/loadline.nim
+    nim check --hints:off tools/make_icon.nim
+    nim check --hints:off tools/make_lockup.nim
 
 # Regenerate src/ui/api.d.ts from the {.api.}/{.jsEvent.} procs
 [unix]
@@ -106,9 +108,13 @@ preview port="8000":
     Write-Host "http://127.0.0.1:{{ port }}/  (Ctrl-C to stop)"
     Set-Location src/ui; python -m http.server {{ port }} --bind 127.0.0.1
 
-# Regenerate assets/icon.svg, icon.png, icon.ico and (on macOS) AppIcon.icns
+# Regenerate assets/icon.svg, icon.png, icon.ico and AppIcon.icns
 icon:
-    uv run tools/make_icon.py
+    nim r --hints:off -d:release tools/make_icon.nim
+
+# Regenerate assets/lockup.svg and lockup-dark.svg (needs the Inter font installed)
+lockup:
+    nim r --hints:off tools/make_lockup.nim
 
 # Remove build output
 [unix]

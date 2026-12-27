@@ -166,8 +166,12 @@ assets/                     icon (svg/png/ico/icns), logo lockup (lockup.svg, lo
                             Info.plist template, Windows manifest
 docs/                       README images: animated demo (WebP) and light-theme screenshot
 BACKLOG.md                  what's next, with stable item numbers
-tools/make_icon.py          regenerates the icons: `uv run tools/make_icon.py`
-tools/make_lockup.py        regenerates the lockups from the icon and Inter SemiBold (OFL)
+tools/                      plain Nim, no packages needed:
+  make_icon.nim             regenerates the icons (`just icon`)
+  make_lockup.nim           regenerates the lockups from the icon and Inter SemiBold (`just lockup`)
+  logo.nim                  the logo's geometry, colors and SVG, shared by both
+  png.nim                   PNG encoder with its own DEFLATE, and image scaling
+  opentype.nim              glyph outlines and kerning from an .otf font
 ```
 
 ### How Nim and the UI talk
