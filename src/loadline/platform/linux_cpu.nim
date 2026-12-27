@@ -24,7 +24,9 @@ proc parseCpuList*(s: string): seq[int] =
     let r = part.split('-')
     try:
       if r.len == 2:
-        for i in parseInt(r[0]) .. parseInt(r[1]): result.add i
+        let (first, last) = (parseInt(r[0]), parseInt(r[1]))
+        if first >= 0 and last < 65536:   # more than any machine has
+          for i in first .. last: result.add i
       else:
         result.add parseInt(r[0])
     except ValueError: discard

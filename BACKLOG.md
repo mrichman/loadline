@@ -11,33 +11,36 @@ S = a day or so, M = a few days, L = a week or more.
 
 | Rank | #   | Item                                              | Pri | Size | Why this position                                                                                  |
 | ---- | --- | ------------------------------------------------- | --- | ---- | -------------------------------------------------------------------------------------------------- |
-| 1    | 1   | Verify on real Windows hardware                   | P1  | S    | All Windows-specific code (#2, #7, #9, clock speed, core types) has only run under Wine.           |
-| 2    | 11  | Distribution and updates                          | P1  | L    | Without signing and installers, people can't install it easily. Start with macOS notarization.     |
-| 3    | 12  | Quality gates in CI                               | P1  | M    | The native code and parsers keep growing. ASan and parser fuzzing catch the hard-to-find bugs.     |
-| 4    | 10  | History, export and alerts                        | P2  | L    | The largest user-facing gap compared with other system monitors.                                   |
-| 5    | 8   | Power draw on Apple Silicon                       | P2  | S    | Small, because IOReport is already wired up for clock speeds, and it's a visible feature.          |
-| 6    | 19  | Process detail panel                              | P2  | M    | The next step after process actions (#9). It reuses the process card.                              |
+| 1    | 1   | Verify on real Windows hardware                   | P1  | S    | CI runs the tests on Windows Server, but nobody has used the window, tray or menus on a real PC.   |
+| 2    | 21  | Try the relaunch as administrator on each OS      | P1  | S    | It needs a password, so no test covers it. The web view may not work as root on macOS.             |
+| 3    | 11  | Distribution and updates                          | P1  | L    | Without signing and installers, people can't install it easily. Start with macOS notarization.     |
+| 4    | 12  | Quality gates in CI                               | P2  | M    | Sanitizers and random-data tests are in. Left: an overhead budget, UI tests, published docs.       |
+| 5    | 10  | History, export and alerts                        | P2  | L    | The largest gap compared with other system monitors. Alerts can come first, on their own.          |
+| 6    | 8   | Power draw and battery                            | P2  | S    | Small on Apple silicon: IOReport is already wired up for clock speeds. A visible feature.          |
 | 7    | 17  | `--background` flag                               | P2  | S    | Small. Pairs with the installers in #11 (start at login with only the tray icon).                  |
 | 8    | 13  | Accessibility and localization                    | P2  | M    | Needed before a wide release. Easier while the UI is still small.                                  |
 | 9    | 16  | Windows tray: CPU load drawn in the icon          | P3  | S    | The Windows tray icon has no text beside it, so it shows no live value at the moment.              |
-| 10   | 14  | TUI: process detail, filter and disk I/O          | P3  | M    | Brings the TUI closer to the GUI. Few users rely on it yet.                                        |
-| 11   | 15  | Grafana dashboard JSON                            | P3  | S    | Cheap, and it makes `--serve` usable out of the box.                                               |
-| 12   | 20  | Per-interface and per-process Prometheus metrics  | P3  | M    | Useful, but high cardinality. Off by default behind a flag.                                        |
-| 13   | 5   | UI written in Nim (Karax)                         | P3  | L    | Optional. A large rewrite whose benefit is mostly internal.                                        |
-| 14   | 18  | Per-process network I/O via a privileged helper   | P3  | L    | Needs root, admin rights or private APIs on every OS. Adds a privileged component to secure.       |
+| 10   | 22  | Global keyboard shortcut                          | P3  | S    | Opens Loadline from anywhere. Most useful together with #17.                                       |
+| 11   | 14  | TUI: process detail, filter and disk I/O          | P3  | M    | Brings the TUI closer to the GUI. The data is ready in `procdetails.nim` and `ports.nim`.          |
+| 12   | 15  | Grafana dashboard JSON                            | P3  | S    | Cheap, and it makes `--serve` usable out of the box.                                               |
+| 13   | 20  | Per-interface and per-process Prometheus metrics  | P3  | M    | Useful, but high cardinality. Off by default behind a flag.                                        |
+| 14   | 18  | Per-process network I/O                           | P3  | L    | Needs admin rights or private APIs. Relaunching as administrator (#21) is a first step.            |
+| 15   | 5   | UI written in Nim (Karax)                         | P3  | L    | Optional. A large rewrite whose benefit is mostly internal.                                        |
 
 ## Planned
 
 ### 1. Verify on real Windows
 
-The Windows clock speed (PDH "% Processor Performance"), core types
-(`GetLogicalProcessorInformationEx`), the Win32 menu bar, the executable icon
-and manifest (#2), the tray (#7) and process actions (#9) have only been
-cross-compiled and run under Wine. The three-OS CI workflow
-(`.github/workflows/build.yml`) builds and passes on Linux, macOS and Windows.
+CI (`.github/workflows/build.yml`) builds Loadline on Windows Server 2025 and
+runs the tests there, including the ones that drive the menu bar and tray icon
+on a hidden window. Nobody has yet used the app itself on a Windows PC.
 
-- Run the app on Windows 10 and 11 hardware, ideally including a hybrid Intel
-  CPU (12th gen or later) to check the E/P grouping.
+- Run it on Windows 10 and 11, ideally including a hybrid Intel CPU (12th gen
+  or later) to check the clock speed and E/P grouping.
+- Look at the window, menus, tray icon and tooltip (#7), and the executable
+  icon and high-DPI scaling (#2).
+- Try the process actions (#9), command lines and ports (#23), the details
+  panel (#19) and the UAC relaunch (#21).
 
 ### 5. UI written in Nim (Karax) — optional
 
@@ -45,15 +48,21 @@ Compile the front end with Nim's JavaScript backend so the backend and UI share
 types directly. Large rewrite of `app.js`; only worth it once #4 has settled
 the API.
 
-### 8. Power draw on Apple Silicon
+### 8. Power draw and battery
 
-IOReport's energy-model channels give CPU, GPU and package power in watts. The
-app already uses IOReport for clock speeds.
+- Apple silicon: IOReport's energy-model channels give CPU, GPU and package
+  power in watts. The app already uses IOReport for clock speeds.
+- Other hardware, where it's readable: Linux's RAPL counters (root only on most
+  distributions) and NVML for NVIDIA GPUs.
+- Laptops: battery level, health and time left.
 
 ### 10. History, export and alerts
 
-Selectable ranges (5 min / 1 h / 24 h) with downsampled storage, CSV and JSON
-export, and alerts at user-set thresholds (e.g. CPU above 90% for a minute).
+- Alerts: a system notification when CPU, memory, disk space or temperature
+  stays past a user-set limit (e.g. CPU above 90% for a minute). They need no
+  stored history, so they can come first.
+- Selectable ranges (5 min / 1 h / 24 h) with downsampled storage.
+- CSV and JSON export.
 
 ### 11. Distribution and updates
 
@@ -64,10 +73,20 @@ export, and alerts at user-set thresholds (e.g. CPU above 90% for a minute).
 
 ### 12. Quality gates in CI
 
-- AddressSanitizer or valgrind run of the sampler.
-- Randomized-input tests for the `/proc` and sysfs parsers.
+Done so far:
+
+- `nimble safety` runs the tests with AddressSanitizer and UBSan on macOS and
+  Linux.
+- `tests/tfuzz.nim` feeds random and damaged data to the parsers of what the OS
+  returns. It found a misaligned read in the Windows CPU code.
+- `nimble testIntel` runs the tests as an Intel program on macOS.
+
+Left:
+
 - A self-overhead budget (Loadline under 1% CPU), also shown in the app.
 - Browser-driven UI tests against the mock backend.
+- Leak checks on Linux, which `nimble safety` leaves off because GTK and the
+  GPU libraries keep memory until exit.
 - API docs with `nim doc`, published to GitHub Pages.
 
 ### 13. Accessibility and localization
@@ -78,7 +97,7 @@ core tiles and the process table, and translatable UI strings.
 ### 14. TUI: process detail, filter and disk I/O
 
 From #6 and #9: a process detail view, a process filter, and the disk I/O
-column in the TUI's process table.
+column in the TUI's process table. Command lines and ports (#23) could follow.
 
 ### 15. Grafana dashboard JSON
 
@@ -93,7 +112,7 @@ draw the current CPU load into the icon itself.
 
 From #7: start with only the tray icon and no window, e.g. at login.
 
-### 18. Per-process network I/O via a privileged helper
+### 18. Per-process network I/O
 
 From #9. No OS offers per-process network I/O to an unprivileged app
 through a public API:
@@ -103,17 +122,34 @@ through a public API:
 - Windows needs ETW kernel network events with administrator rights. (Its
   `GetPerTcpConnectionEStats` covers TCP only and needs admin to turn on.)
 
-An optional privileged helper could collect it and hand it to the app.
-
-### 19. Process detail panel
-
-From #9: command line, user, start time and open files for the selected
-process.
+The macOS network panel already runs `nettop` while it's open. For the process
+list, either collect it only while running as administrator (#21), or add an
+optional privileged helper that hands it to the app.
 
 ### 20. Per-interface and per-process Prometheus metrics
 
 From #6: per-interface network and per-process metrics for `--serve`, behind
 a flag because of their high cardinality.
+
+### 21. Try the relaunch as administrator on each OS
+
+Built in `src/loadline/elevate.nim`: _Show all…_ above the process list, a menu
+item, a button in Settings, and `loadline --admin`. The tests cover everything
+up to the password dialog, and that root writes the settings file with the
+user's rights. Still to try by hand:
+
+- macOS: that the window works as root. If the web view stays blank, keep the
+  app unprivileged and read the data in a small helper that runs as root.
+- Linux: `pkexec` on X11 and on Wayland.
+- Windows: UAC, and that the new copy can open the web view's data folder.
+
+Known limitation: on Linux, an elevated Loadline can't open the file manager
+(it would run as root too), so it gives the program's path instead.
+
+### 22. Global keyboard shortcut
+
+A user-set key that shows or hides the window from any app: Carbon hot keys on
+macOS, `RegisterHotKey` on Windows, the GlobalShortcuts portal on Linux.
 
 ## Done
 
@@ -192,6 +228,10 @@ app leaves the Dock while the window is closed), `tray_windows.nim`
 (AppIndicator, loaded at run time so it stays optional). Off by default; a
 setting turns it on.
 
+On macOS the menu bar shows CPU, RAM, SSD and network readings (chosen in
+Settings), and clicking one opens a panel with its details
+(`native/panel_macos.nim`, contents in `panel.nim`).
+
 Known limitation: GNOME shows AppIndicators only with the AppIndicator
 extension. Follow-ups moved to #16 and #17.
 
@@ -225,3 +265,33 @@ process card:
 
 Per-process network I/O was left out; see #18. Other follow-ups moved to #14
 and #19.
+
+### 19. Process detail panel
+
+Command line, user, start time and open files for the selected process.
+
+Done in `src/loadline/procdetails.nim` and a panel beside the process list,
+which also shows CPU and memory history, parent, threads, program, folder, open
+ports and connections. It is read only while the panel is open.
+
+Known limitation: Windows has no public API for another process's working folder
+or the names of its open files, so those are left out there.
+
+### 23. Command lines, open ports and full names in the process list
+
+Done:
+
+- **Command line** (`cmdline.nim`) and **Ports** (`ports.nim`) add a line to
+  each process, and the filter searches them, so `8080` finds what uses that
+  port. Command lines can hold secrets, so they stay out of `--dump` and
+  `--serve`.
+- **Full names** (`procname.nim`): macOS cuts process names at 31 bytes and
+  Linux at 15; the rest comes from the program's path.
+- The process card can fill the whole window.
+
+### 24. Native code and tools in Nim
+
+Done: the sensors, menus, tray icon and macOS panels, which were C and
+Objective-C, and the icon, lockup and preview tools, which were Python. On macOS
+the Objective-C runtime is called through a small macro
+(`platform/objc.nim`). The only C++ left is the vendored webview library.

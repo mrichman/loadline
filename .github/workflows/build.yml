@@ -64,6 +64,16 @@ jobs:
       - name: Unit tests
         run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}nimble test
 
+      # AddressSanitizer and UndefinedBehaviorSanitizer, including random data
+      # for every parser. MinGW has no sanitizers, so not on Windows.
+      - name: Memory safety checks
+        if: runner.os != 'Windows'
+        run: ${{ runner.os == 'Linux' && 'xvfb-run -a ' || '' }}nimble safety
+
+      - name: Unit tests as an Intel program
+        if: runner.os == 'macOS'
+        run: nimble testIntel
+
       - name: Build release binary
         if: runner.os != 'macOS'
         run: nimble release

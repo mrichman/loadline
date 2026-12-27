@@ -109,6 +109,8 @@ adds a few helpers. Run `just` to list them all:
 
 ```sh
 just check       # type-check the stats backend for macOS, Linux and Windows
+just safety      # unit tests with AddressSanitizer and UBSan (macOS and Linux)
+just test-intel  # macOS: unit tests as an Intel program
 just ci          # check + test + release build + api.d.ts check + headless smoke test
 just api-types   # regenerate src/ui/api.d.ts after changing an {.api.} proc
 just tui         # terminal dashboard
@@ -181,6 +183,7 @@ tests/ttuiview.nim          terminal frames fit every terminal size
 tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
 tests/tprocdetails.nim      process details, and relaunching as administrator without the password part
 tests/tports.nim            open ports and connections, with sockets the test opens
+tests/tfuzz.nim             random and damaged data for every parser
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
 assets/                     icon (svg/png/ico/icns), logo lockup (lockup.svg, lockup-dark.svg),
                             Info.plist template, Windows manifest
@@ -319,7 +322,7 @@ right-click it, or use the keyboard:
   - Windows uses `GetProcessIoCounters`, which also counts network and device
     I/O.
 - **No network column:** per-process network traffic needs root or private
-  APIs on every OS (see BACKLOG item 9). The macOS network panel gets around this by
+  APIs on every OS (see BACKLOG item 18). The macOS network panel gets around this by
   running Apple's `nettop` while it is open.
 
 ### Terminal and server modes

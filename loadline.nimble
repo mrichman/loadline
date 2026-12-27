@@ -43,10 +43,30 @@ task dump, "Print one JSON snapshot of the system stats (no window)":
   nimc("", "build/loadline_debug")
   exec "build" / "loadline_debug".toExe & " --dump"
 
+const tests = ["tsysinfo", "tsensors", "tnative", "ttraytext", "tpanel", "tmetrics", "ttuiview",
+               "tprocactions", "tprocdetails", "tports", "tfuzz"]
+
 task test, "Run the unit tests":
-  for t in ["tsysinfo", "tsensors", "tnative", "ttraytext", "tpanel", "tmetrics", "ttuiview",
-            "tprocactions", "tprocdetails", "tports"]:
-    exec "nim c -r --hints:off tests" / t & ".nim"
+  for t in tests: exec "nim c -r --hints:off tests" / t & ".nim"
+
+task testIntel, "macOS: run the unit tests as an Intel program (under Rosetta on Apple silicon)":
+  # Some of Apple's constants and calling conventions differ there.
+  for t in tests:
+    exec "nim c -r --hints:off --cpu:amd64 --passC:'-arch x86_64' --passL:'-arch x86_64'" &
+         " --nimcache:build/nimcache_intel_" & t & " --out:build/" & t & "_intel tests/" & t & ".nim"
+
+task safety, "macOS and Linux: run the unit tests with memory and undefined-behavior checks":
+  # AddressSanitizer needs the C allocator to see every allocation, and wants
+  # to report crashes itself.
+  const checks = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+  # GTK and the GPU libraries keep memory until the process exits.
+  putEnv("ASAN_OPTIONS", "detect_leaks=0")
+  for t in tests:
+    # The random data has to be safe without Nim's own bounds checks too.
+    let mode = if t == "tfuzz": " -d:danger" else: ""
+    exec "nim c -r --hints:off --debugger:native -d:useMalloc -d:noSignalHandler" & mode &
+         " --passC:'" & checks & "' --passL:'" & checks & "'" &
+         " --nimcache:build/nimcache_safety_" & t & " --out:build/" & t & "_safety tests/" & t & ".nim"
 
 task webview2, "Windows: download WebView2.h into vendor/webview2/":
   # The header ships in Microsoft's WebView2 SDK NuGet package (a zip file).

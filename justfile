@@ -25,6 +25,16 @@ run: release
 test:
     nimble test
 
+# Unit tests with memory and undefined-behavior checks (AddressSanitizer, UBSan)
+[unix]
+safety:
+    nimble safety
+
+# macOS: unit tests as an Intel program
+[macos]
+test-intel:
+    nimble testIntel
+
 # Print one JSON snapshot of the system stats and exit
 dump:
     nimble dump
@@ -65,6 +75,8 @@ check:
     nim check --hints:off --os:windows tests/tports.nim
     nim check --hints:off --os:linux tests/tprocdetails.nim
     nim check --hints:off --os:windows tests/tprocdetails.nim
+    nim check --hints:off --os:linux tests/tfuzz.nim
+    nim check --hints:off --os:windows tests/tfuzz.nim
     nim check --hints:off src/loadline.nim
     nim check --hints:off tools/make_icon.nim
     nim check --hints:off tools/make_lockup.nim

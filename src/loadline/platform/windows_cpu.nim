@@ -43,14 +43,15 @@ proc parseCoreKinds*(data: openArray[byte]): seq[CoreKind] =
   const
     maskAt = 32
     groupAt = maskAt + sizeof(uint)
-  template read[T](at: int): T = cast[ptr T](unsafeAddr data[at])[]
+  proc read[T](data: openArray[byte]; at: int): T =
+    copyMem(addr result, unsafeAddr data[at], sizeof(T))   # `at` may not be aligned
   var classes: seq[int]      # by logical CPU, -1 for gaps
   var at = 0
   while at + groupAt + 2 <= data.len:
-    let size = read[uint32](at + 4).int
+    let size = read[uint32](data, at + 4).int
     if size == 0: break
-    if read[uint16](at + groupAt) == 0:
-      let mask = read[uint](at + maskAt)
+    if read[uint16](data, at + groupAt) == 0:
+      let mask = read[uint](data, at + maskAt)
       for cpu in 0 ..< 8 * sizeof(uint):
         if (mask and (1'u shl cpu)) != 0:
           while classes.len <= cpu: classes.add -1
