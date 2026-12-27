@@ -187,6 +187,13 @@ elif defined(windows):
       if status != tooSmall: break
     result = @[0'u32]
 
+  proc addressAt(table: seq[uint32]; at: int; family: uint32): string =
+    var bytes = newSeq[uint8](if family == inet: 4 else: 16)
+    copyMem(addr bytes[0], unsafeAddr table[at], bytes.len)
+    shownAddress(bytes)
+
+  proc portAt(table: seq[uint32]; at: int): int = ntohs(uint16(table[at] and 0xFFFF)).int
+
   proc readSockets(pids: openArray[int]): seq[ProcSocket] =
     let wanted = pids.toSeq.toHashSet
     let layouts: array[4, Layout] = [
@@ -199,20 +206,16 @@ elif defined(windows):
       for i in 0 ..< table[0].int:
         let row = 1 + i * t.width
         if table[row + t.pid].int notin wanted: continue
-        proc address(at: int): string =
-          var bytes = newSeq[uint8](if t.family == inet: 4 else: 16)
-          copyMem(addr bytes[0], unsafeAddr table[row + at], bytes.len)
-          shownAddress(bytes)
-        proc port(at: int): int = ntohs(uint16(table[row + at] and 0xFFFF)).int
         var s = ProcSocket(pid: table[row + t.pid].int, protocol: t.protocol,
-                       address: address(t.address), port: port(t.port))
+                       address: table.addressAt(row + t.address, t.family),
+                           port: table.portAt(row + t.port))
         if t.state >= 0:
           let state = table[row + t.state].int
           if state in 0 .. states.high: s.state = states[state]
           # A listening socket's remote port is undefined.
           if s.state != ssListening:
-            s.remote = address(t.remote)
-            s.remotePort = port(t.remotePort)
+            s.remote = table.addressAt(row + t.remote, t.family)
+            s.remotePort = table.portAt(row + t.remotePort)
         result.add s
 
 proc openPorts*(pids: openArray[int]): seq[OpenPort] =

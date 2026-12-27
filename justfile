@@ -59,24 +59,25 @@ serve addr="127.0.0.1:9100": release
 serve addr="127.0.0.1:9100": release
     ./build/loadline-cli.exe --serve:{{ addr }}
 
-# Type-check the stats backend for macOS, Linux and Windows from this machine
+# Check the code for macOS, Linux and Windows from this machine. The tests are
+# compiled to C, as some errors only show up then.
 check:
     nim check --hints:off --os:macosx tests/tsysinfo.nim
-    nim check --hints:off --os:linux tests/tsysinfo.nim
-    nim check --hints:off --os:windows tests/tsysinfo.nim
-    nim check --hints:off --os:windows tests/tsensors.nim
-    nim check --hints:off --os:linux tests/tnative.nim
-    nim check --hints:off --os:windows tests/tnative.nim
+    nim c --compileOnly --hints:off --os:linux --nimcache:build/check_linux_tsysinfo tests/tsysinfo.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tsysinfo tests/tsysinfo.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tsensors tests/tsensors.nim
+    nim c --compileOnly --hints:off --os:linux --nimcache:build/check_linux_tnative tests/tnative.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tnative tests/tnative.nim
     nim check --hints:off --os:linux src/loadline/tui.nim
     nim check --hints:off --os:windows src/loadline/tui.nim
-    nim check --hints:off --os:linux tests/tprocactions.nim
-    nim check --hints:off --os:windows tests/tprocactions.nim
-    nim check --hints:off --os:linux tests/tports.nim
-    nim check --hints:off --os:windows tests/tports.nim
-    nim check --hints:off --os:linux tests/tprocdetails.nim
-    nim check --hints:off --os:windows tests/tprocdetails.nim
-    nim check --hints:off --os:linux tests/tfuzz.nim
-    nim check --hints:off --os:windows tests/tfuzz.nim
+    nim c --compileOnly --hints:off --os:linux --nimcache:build/check_linux_tprocactions tests/tprocactions.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tprocactions tests/tprocactions.nim
+    nim c --compileOnly --hints:off --os:linux --nimcache:build/check_linux_tports tests/tports.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tports tests/tports.nim
+    nim c --compileOnly --hints:off --os:linux --nimcache:build/check_linux_tprocdetails tests/tprocdetails.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tprocdetails tests/tprocdetails.nim
+    nim c --compileOnly --hints:off --os:linux --nimcache:build/check_linux_tfuzz tests/tfuzz.nim
+    nim c --compileOnly --hints:off --os:windows --nimcache:build/check_windows_tfuzz tests/tfuzz.nim
     nim check --hints:off src/loadline.nim
     nim check --hints:off tools/make_icon.nim
     nim check --hints:off tools/make_lockup.nim

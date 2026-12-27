@@ -58,7 +58,10 @@ task testIntel, "macOS: run the unit tests as an Intel program (under Rosetta on
 task safety, "macOS and Linux: run the unit tests with memory and undefined-behavior checks":
   # AddressSanitizer needs the C allocator to see every allocation, and wants
   # to report crashes itself.
-  const checks = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer"
+  const checks = "-fsanitize=address,undefined -fno-sanitize-recover=undefined -fno-omit-frame-pointer" &
+    # On x86, GCC's own null check takes the address of a thread-local variable
+    # for null at times. AddressSanitizer still catches real null accesses.
+    (when defined(linux): " -fno-sanitize=null" else: "")
   # GTK and the GPU libraries keep memory until the process exits.
   putEnv("ASAN_OPTIONS", "detect_leaks=0")
   for t in tests:
