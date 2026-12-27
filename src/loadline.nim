@@ -21,7 +21,7 @@
 
 import std/[os, parseopt, strutils]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline]
+                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline, ports]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -65,6 +65,7 @@ type
     tray: bool                    ## icon in the menu bar / tray; closing hides the window
     trayItems: TrayItems          ## the readings it shows
     showCommands: bool            ## command lines in the process list
+    showPorts: bool               ## and open ports
 
   UiState = object
     ## What the page tells Nim whenever it changes: drives the sampler, the
@@ -158,6 +159,10 @@ proc revealProcess(pid: int; name: string): ActionResult {.api.} =
 proc processCommands(pids: seq[int]): seq[string] {.api.} =
   ## The full command line of each process, "" where it can't be read.
   commandLines(pids)
+
+proc processPorts(pids: seq[int]): seq[OpenPort] {.api.} =
+  ## The TCP and UDP ports these processes have open.
+  openPorts(pids)
 
 # ---------------------------------------------------------------- Nim → page
 

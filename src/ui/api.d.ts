@@ -39,6 +39,7 @@ interface Settings {
   tray: boolean;
   trayItems: TrayItems;
   showCommands: boolean;
+  showPorts: boolean;
 }
 
 interface UiState {
@@ -53,6 +54,13 @@ interface UiState {
 interface ActionResult {
   ok: boolean;
   message: string;
+}
+
+interface OpenPort {
+  pid: number;
+  protocol: string;
+  port: number;
+  address: string;
 }
 
 interface CoreGroup {
@@ -163,6 +171,7 @@ interface Window {
   __ll_quitProcess(pid: number, name: string, force: boolean): Promise<ActionResult>;
   __ll_revealProcess(pid: number, name: string): Promise<ActionResult>;
   __ll_processCommands(pids: number[]): Promise<string[]>;
+  __ll_processPorts(pids: number[]): Promise<OpenPort[]>;
   llOnSample?(snapshot: Snapshot): void;
   llCommand?(command: string): void;
 }

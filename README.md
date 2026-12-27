@@ -52,8 +52,9 @@ local web server and no Node.js.
   space includes what the system can purge on demand, as in Finder.
 - Process table you can filter (`⌘F` / `Ctrl F`) and sort, with per-process CPU % (100% = one core),
   memory and disk I/O, as a list or a parent/child tree. The button beside its title makes it
-  fill the window; `Esc` restores it. _Command line_ adds each process's full command, which the
-  filter then searches too.
+  fill the window; `Esc` restores it. _Command line_ adds each process's full command and _Ports_
+  the TCP and UDP ports it has open. The filter then searches those too, so `8080` finds what is
+  using that port.
 - Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
   toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
 - Light, dark or system theme. The native title bar matches the chosen theme on all three OSes
@@ -142,6 +143,7 @@ src/
     tui.nim  tuiview.nim    terminal dashboard: terminal I/O, and the frames it draws
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     procactions.nim         Quit, Force Quit and Reveal, with their safety checks
+    ports.nim               open ports and connections of processes
     cmdline.nim             command lines of processes, for the process list
     procname.nim            full process names, which macOS and Linux cut short
     winres.nim              Windows: icon, manifest and version info compiled into the .exe
@@ -171,6 +173,7 @@ tests/tpanel.nim            contents of the menu bar panels
 tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
 tests/ttuiview.nim          terminal frames fit every terminal size
 tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
+tests/tports.nim            open ports and connections, with sockets the test opens
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
 assets/                     icon (svg/png/ico/icns), logo lockup (lockup.svg, lockup-dark.svg),
                             Info.plist template, Windows manifest

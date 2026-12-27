@@ -502,12 +502,14 @@ kbd {
   border-color: color-mix(in srgb, var(--cpu) 55%, var(--border));
 }
 
-/* a process's command line, below its name; in full when selected */
-.cmd {
+/* a process's open ports and command line, below its name; in full when selected */
+.cmd, .ports {
   margin-top: 2px; color: var(--text-3); font: 11px/1.45 var(--mono);
   overflow: hidden; text-overflow: ellipsis;
 }
-.cmd.indent { padding-left: 20px; }
+.ports { color: var(--cpu); }
+.cmd.indent, .ports.indent { padding-left: 20px; }
+.selected .ports { white-space: normal; }
 .selected .cmd { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow-y: auto; color: var(--text-2); }
 
 .primary.danger { background: var(--crit); }

@@ -61,6 +61,8 @@ check:
     nim check --hints:off --os:windows src/loadline/tui.nim
     nim check --hints:off --os:linux tests/tprocactions.nim
     nim check --hints:off --os:windows tests/tprocactions.nim
+    nim check --hints:off --os:linux tests/tports.nim
+    nim check --hints:off --os:windows tests/tports.nim
     nim check --hints:off src/loadline.nim
     nim check --hints:off tools/make_icon.nim
     nim check --hints:off tools/make_lockup.nim

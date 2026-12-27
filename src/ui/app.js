@@ -27,6 +27,8 @@ const api = native ? {
   revealProcess: (pid, name) => window.__ll_revealProcess(pid, name),
   /** @param {number[]} pids */
   processCommands: (pids) => window.__ll_processCommands(pids),
+  /** @param {number[]} pids */
+  processPorts: (pids) => window.__ll_processPorts(pids),
 } : createMockBackend();
 
 // What the tray icon is called where it lives.
@@ -70,7 +72,7 @@ const state = {
   /** @type {Settings} */
   settings: Object.assign({ theme: "system", interval: 1000, tempUnit: null, tray: false,
                             trayItems: { cpu: true, ram: true, ssd: true, net: true },
-                            showCommands: false },
+                            showCommands: false, showPorts: false },
                           window.__LL_SETTINGS__ || {}),
   paused: false,
   /** @type {Snapshot | null} */
@@ -562,7 +564,8 @@ function compareProcs(a, b) {
 }
 
 const matches = (p, f) => p.name.toLowerCase().includes(f) || String(p.pid).startsWith(f) ||
-  (state.settings.showCommands && (commandOf(p) ?? "").toLowerCase().includes(f));
+  (state.settings.showCommands && (commandOf(p) ?? "").toLowerCase().includes(f)) ||
+  (state.settings.showPorts && portsOf(p).toLowerCase().includes(f));
 
 // ---- command lines, asked for once per process and only while they are shown
 
@@ -594,10 +597,58 @@ function forgetExitedCommands(procs) {
   for (const pid of commands.keys()) if (!alive.has(pid)) commands.delete(pid);
 }
 
+// ---- open ports, which come and go: read every few seconds while shown
+
+const portsEvery = 2000;   // ms
+/** @type {Map<number, string>}  "TCP 8080, UDP 5353 (localhost)" by PID */
+let ports = new Map();
+let portsReadAt = -Infinity;
+let portsLoading = false;
+
+const portsOf = (p) => ports.get(p.pid) ?? "";
+
+/** Reads them if it's time to, then calls `done`. */
+async function loadPorts(procs, done) {
+  if (portsLoading || performance.now() - portsReadAt < portsEvery) return;
+  portsLoading = true;
+  /** @type {Map<number, string>} */
+  const next = new Map();
+  try {
+    const found = await api.processPorts(procs.map((p) => p.pid));
+    found.sort((a, b) => a.protocol.localeCompare(b.protocol) || a.port - b.port);
+    for (const { pid, protocol, port, address } of found) {
+      const text = `${protocol} ${port}` + (address ? ` (${address})` : "");
+      next.set(pid, next.has(pid) ? `${next.get(pid)}, ${text}` : text);
+    }
+  } catch (_) { /* shown as none; tried again next time */ }
+  ports = next;
+  portsReadAt = performance.now();
+  portsLoading = false;
+  done();
+}
+
+function setShowPorts(on) {
+  state.settings.showPorts = on;
+  $("procPorts").setAttribute("aria-pressed", String(on));
+  portsReadAt = -Infinity;
+  updateFilterHint();
+  renderProcs();
+}
+$("procPorts").addEventListener("click", () => {
+  setShowPorts(!state.settings.showPorts);
+  saveSettings();
+});
+
+function updateFilterHint() {
+  const { showPorts, showCommands } = state.settings;
+  $("procFilter").placeholder = showPorts && showCommands ? "Name, port, command" :
+    showPorts ? "Name, PID, port" : showCommands ? "Name, PID, command" : "Filter by name or PID";
+}
+
 function setShowCommands(on) {
   state.settings.showCommands = on;
   $("procCommands").setAttribute("aria-pressed", String(on));
-  $("procFilter").placeholder = on ? "Name, PID, command" : "Filter by name or PID";
+  updateFilterHint();
   renderProcs();
 }
 $("procCommands").addEventListener("click", () => {
@@ -657,6 +708,8 @@ function renderProcs() {
     forgetExitedCommands(s.procs);
     loadCommands(s.procs, renderProcs);
   }
+  const showPorts = state.settings.showPorts;
+  if (showPorts) loadPorts(s.procs, renderProcs);
   const rows = procRows(s.procs);
   state.rowPids = rows.map((r) => r.p.pid);
 
@@ -678,7 +731,7 @@ function renderProcs() {
       tr = document.createElement("tr");
       tr.innerHTML = '<td class="col-name"><div class="tree-name">' +
         '<button type="button" class="twisty" tabindex="-1" aria-label="Show or hide child processes">▶</button>' +
-        "<span></span></div><div class=\"cmd\" hidden></div></td><td class=\"num pid\"></td>" +
+        "<span></span></div><div class=\"ports\" hidden></div><div class=\"cmd\" hidden></div></td><td class=\"num pid\"></td>" +
         '<td class="num"><div class="cpu-cell"><span class="mini"><i></i></span><b></b></div></td>' +
         '<td class="num"></td><td class="num"></td>';
       body.appendChild(tr);
@@ -704,6 +757,12 @@ function renderProcs() {
       cmd.classList.toggle("indent", tree);
       if (text) td[0].title = text;
     }
+    const openPorts = showPorts ? portsOf(p) : "";
+    const portLine = td[0].querySelector(".ports");
+    portLine.hidden = !openPorts;
+    if (portLine.textContent !== openPorts) portLine.textContent = openPorts;
+    portLine.classList.toggle("indent", tree);
+    if (openPorts) td[0].title += `\nOpen ports: ${openPorts}`;
     td[1].textContent = p.pid;
     // Like `top`, 100% is one full core; the bar caps there.
     tr.querySelector(".mini i").style.width = `${Math.min(100, p.cpu)}%`;
@@ -912,6 +971,7 @@ async function procAction(action) {
   setSegmented("tempUnit", state.settings.tempUnit);
   setSegmented("tray", state.settings.tray);
   setShowCommands(Boolean(state.settings.showCommands));
+  setShowPorts(Boolean(state.settings.showPorts));
   try {
     const [info, app] = await Promise.all([api.systemInfo(), api.appInfo()]);
     renderStatic(info, app);
@@ -958,6 +1018,11 @@ function createMockBackend() {
     quitProcess: async (pid, name, force) => (name === "kernel_task"
       ? { ok: false, message: "That is a core system process." }
       : { ok: true, message: "" }),
+    processPorts: async (pids) => pids.filter((pid) => pid % 3 === 0).flatMap((pid) => [
+      { pid, protocol: "UDP", port: 5353, address: "" },
+      ...Array.from({ length: pid % 7 }, (_, i) =>
+        ({ pid, protocol: "TCP", port: 3000 + pid + i, address: i % 2 ? "" : "localhost" })),
+    ]),
     processCommands: async (pids) => pids.map((pid) => {
       const name = procs.find((p) => p.pid === pid)?.name;
       return !name || name === "kernel_task" ? "" : `/Applications/${name}.app/Contents/MacOS/${name} ` +
