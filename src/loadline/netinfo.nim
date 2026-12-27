@@ -4,7 +4,7 @@
 ## Every `probeEvery` seconds it measures latency. The rest only runs while the
 ## panel is open: the interface, traffic per process (from `nettop`, which may
 ## see every process) and the public address. Nothing runs at all while the
-## Network reading is switched off. See `platform/c/macos_net.m` for what goes
+## Network reading is switched off. See `platform/macos_net.nim` for what goes
 ## out to the internet.
 
 import std/[strutils, tables]
@@ -40,29 +40,14 @@ proc jitter*(ms: openArray[float]): float =
   if n > 0: result /= n.float else: result = -1
 
 when defined(macosx):
+  import platform/macos_net
   import std/[algorithm, atomics, locks, monotimes, os, osproc, streams, times, typedthreads]
-
-  {.compile: "platform/c/macos_net.m".}
-  {.passL: "-framework Foundation -framework SystemConfiguration".}
-
-  type CNetIf {.bycopy.} = object   # ll_net_if
-    bsd: array[16, char]
-    name: array[128, char]
-    mac: array[32, char]
-    ip: array[64, char]
-    up: cint
-
-  proc ll_net_interface(o: ptr CNetIf): cint {.importc, cdecl.}
-  proc ll_net_latency(): cdouble {.importc, cdecl.}
-  proc ll_net_public(ip, country: pointer) {.importc, cdecl.}
 
   var
     worker: Thread[proc (): bool {.nimcall, gcsafe.}]
     active, stopping, stopped: Atomic[bool]
     lock: Lock
     shared: NetInfo      # guarded by `lock`
-
-  proc str(a: openArray[char]): string = $cast[cstring](unsafeAddr a[0])
 
   proc nettop(): Table[int, NetProc] =
     # -n matters: without it nettop spends seconds on reverse DNS lookups.
@@ -92,7 +77,7 @@ when defined(macosx):
       if getMonoTime() >= nextProbe:
         nextProbe = getMonoTime() + seconds(probeEvery)
         if info.checks.len >= netHistory: info.checks.delete(0)
-        info.checks.add ll_net_latency()
+        info.checks.add latency()
         publish()
 
       if not isOpen():
@@ -103,10 +88,9 @@ when defined(macosx):
 
       if getMonoTime() >= nextDetails:
         nextDetails = getMonoTime() + seconds(1)
-        var c: CNetIf
-        discard ll_net_interface(addr c)
+        let i = activeInterface()
         (info.bsdName, info.interfaceName, info.mac, info.localIp, info.up) =
-          (str(c.bsd), str(c.name), str(c.mac), str(c.ip), c.up != 0)
+          (i.bsdName, i.name, i.mac, i.ip, i.up)
 
         let now = getMonoTime()
         let cur = nettop()
@@ -133,13 +117,7 @@ when defined(macosx):
             info.publicIps.setLen 0
             info.publicChecked = false
             publish()
-          var ip: array[2, array[64, char]]
-          var country: array[2, array[8, char]]
-          ll_net_public(addr ip, addr country)
-          info.publicIps.setLen 0
-          for i in 0 .. 1:
-            if ip[i][0] != '\0':
-              info.publicIps.add PublicIp(address: str(ip[i]), country: str(country[i]))
+          info.publicIps = publicAddresses()
           info.publicChecked = true
           publicFor = network
           # Rarely changes; try again sooner when it couldn't be found.

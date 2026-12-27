@@ -24,11 +24,9 @@ proc success(): ActionResult = ActionResult(ok: true)
 # ------------------------------------------------------------------ per OS
 
 when defined(macosx):
-  {.compile: "native/process_macos.m".}
   {.passL: "-framework AppKit".}
-  import std/posix
-  proc ll_app_terminate(pid: cint): cint {.importc, cdecl.}
-  proc ll_reveal(path: cstring) {.importc, cdecl.}
+  import std/[options, posix]
+  import platform/objc
   proc proc_name(pid: cint; buffer: pointer; size: uint32): cint {.importc, header: "<libproc.h>".}
   proc proc_pidpath(pid: cint; buffer: pointer; size: uint32): cint {.importc, header: "<libproc.h>".}
 
@@ -43,6 +41,25 @@ when defined(macosx):
     if n <= 0: return ""
     result = newString(n)
     copyMem(addr result[0], addr buf[0], n)
+
+  proc askToQuit(pid: int): Option[bool] =
+    ## Asks a GUI app to quit the way the Dock does (an Apple Event), so it can
+    ## offer to save documents. False when the app refused, none when the
+    ## process isn't an app.
+    const activationPolicyProhibited = 2
+    autoreleasePool:
+      let app = objcClass("NSRunningApplication").send(
+        ObjcId, "runningApplicationWithProcessIdentifier:", pid.cint)
+      if not app.isNil and app.send(int, "activationPolicy") != activationPolicyProhibited:
+        result = some app.send(bool, "terminate")
+
+  proc revealInFinder(path: string) =
+    ## Opens a Finder window with the file selected.
+    autoreleasePool:
+      let url = objcClass("NSURL").send(ObjcId, "fileURLWithPath:", nsString(path))
+      let urls = objcClass("NSArray").send(ObjcId, "arrayWithObject:", url)
+      objcClass("NSWorkspace").send(ObjcId, "sharedWorkspace")
+        .send(void, "activateFileViewerSelectingURLs:", urls)
 
 elif defined(linux):
   import std/[osproc, posix]
@@ -152,10 +169,10 @@ proc requestQuit*(pid: int; name: string; force: bool): ActionResult =
   else:
     when defined(macosx):
       if not force:
-        case ll_app_terminate(pid.cint)
-        of 1: return success()       # the app quits itself, perhaps after asking to save
-        of -1: return fail("The app declined to quit. Use Force Quit to end it.")
-        else: discard                # not an app: send SIGTERM below
+        let quit = askToQuit(pid)
+        if quit == some(true): return success()   # the app quits itself, perhaps after asking to save
+        if quit == some(false): return fail("The app declined to quit. Use Force Quit to end it.")
+        # Not an app: send SIGTERM below.
     if kill(Pid(pid), if force: SIGKILL else: SIGTERM) != 0:
       let err = errno
       return fail(if err == EPERM: "You don't have permission: it belongs to another user or the system."
@@ -173,7 +190,7 @@ proc showProgramFile*(pid: int; name: string): ActionResult =
   if path.len == 0 or not (fileExists(path) or dirExists(path)):
     return fail("Its program file can't be found or isn't readable.")
   when defined(macosx):
-    ll_reveal(path.cstring)
+    revealInFinder(path)
   elif defined(windows):
     discard CoInitializeEx(nil, 2)   # COINIT_APARTMENTTHREADED; already done by WebView2
     let item = ILCreateFromPathW(newWideCString(path))

@@ -1,43 +1,127 @@
-## Startup drive activity, temperature and wear, and free space as Finder
-## counts it; see `c/macos_disk.c` for the data sources. The slower lookups are
-## cached for a few seconds.
+## The drive that holds the startup volume, and free space as Finder counts it:
+##
+## * bytes read and written since boot: "Statistics" of the drive's
+##   IOBlockStorageDriver, found by walking up the IORegistry from the volume
+## * temperature and wear: the NVMe SMART log, through IOKit's public
+##   NVMeSMARTLib plug-in. No root needed. SATA drives and virtual machines
+##   don't have it
+##
+## The slower lookups are cached for a few seconds.
 
-import std/[monotimes, options, tables, times]
+import std/[monotimes, options, strutils, tables, times]
 import ../types
+import corefoundation, iokit
 
-{.compile: "c/macos_disk.c".}
-{.passL: "-framework IOKit -framework CoreFoundation".}
+const
+  plugInHeader = "<IOKit/IOCFPlugIn.h>"
+  smartHeader = "<IOKit/storage/nvme/NVMeSMARTLibExternal.h>"
+  cacheFor = initDuration(seconds = 10)
 
-proc ll_drive_io(bytesRead, bytesWritten: ptr uint64): cint {.importc, cdecl.}
-proc ll_drive_smart(temp, used: ptr cdouble): cint {.importc, cdecl.}
-proc ll_volume_available(mount: cstring): uint64 {.importc, cdecl.}
+type
+  Statfs {.importc: "struct statfs", header: "<sys/mount.h>".} = object
+    f_mntfromname: array[1024, char]
 
-const cacheFor = initDuration(seconds = 10)
+  # IOKit plug-ins are COM-style: a pointer to a pointer to a table of functions.
+  UuidBytes {.importc: "CFUUIDBytes", header: plugInHeader.} = object
+  PlugIn {.importc: "IOCFPlugInInterface", header: plugInHeader.} = object
+    QueryInterface: proc (self: pointer; id: UuidBytes; found: ptr pointer): int32 {.cdecl, gcsafe, raises: [].}
+  SmartData {.importc: "NVMeSMARTData", header: smartHeader.} = object
+    TEMPERATURE: uint16        # kelvins
+    PERCENTAGE_USED: uint8     # of the rated endurance; can pass 100
+  SmartPlugIn {.importc: "IONVMeSMARTInterface", header: smartHeader.} = object
+    SMARTReadData: proc (self: pointer; data: ptr SmartData): cint {.cdecl, gcsafe, raises: [].}
+    Release: proc (self: pointer): uint32 {.cdecl, gcsafe, raises: [].}
 
-type Smart = tuple[tempC, health: float]
+  Drive = ref object
+    driver, smart: IoEntry     ## nil when there is none
+  Smart = tuple[tempC, health: float]
+
+var
+  kIONVMeSMARTUserClientTypeID {.importc, header: smartHeader.}: CFTypeRef
+  kIONVMeSMARTInterfaceID {.importc, header: smartHeader.}: CFTypeRef
+  kIOCFPlugInInterfaceID {.importc, header: plugInHeader.}: CFTypeRef
+  importantUsageKey {.importc: "kCFURLVolumeAvailableCapacityForImportantUsageKey",
+                      header: "<CoreFoundation/CoreFoundation.h>".}: CFTypeRef
+
+proc statfs(path: cstring; buf: ptr Statfs): cint {.importc, header: "<sys/mount.h>".}
+{.push importc, header: "<CoreFoundation/CoreFoundation.h>".}
+proc CFUUIDGetUUIDBytes(id: CFTypeRef): UuidBytes
+proc CFURLCreateFromFileSystemRepresentation(alloc: pointer; path: cstring; len: clong;
+                                             isDir: bool): CFTypeRef
+proc CFURLCopyResourcePropertyForKey(url, key: CFTypeRef; value: ptr CFTypeRef;
+                                     error: pointer): bool
+{.pop.}
+{.push importc, header: plugInHeader.}
+proc IOCreatePlugInInterfaceForService(service: IoHandle; plugInType, interfaceType: CFTypeRef;
+                                       plugIn: ptr ptr ptr PlugIn; score: ptr int32): cint
+proc IODestroyPlugInInterface(plugIn: ptr ptr PlugIn): cint
+{.pop.}
 
 # Thread-local: the sampler thread owns its own.
 var
+  drive {.threadvar.}: Drive
   smartAt {.threadvar.}: Option[MonoTime]
   smart {.threadvar.}: Smart
   purgeable {.threadvar.}: Table[string, (MonoTime, uint64)]
 
+proc findDrive(): Drive =
+  result = Drive()
+  var fs: Statfs
+  if statfs("/", addr fs) != 0: return
+  let device = $cast[cstring](addr fs.f_mntfromname[0])
+  if not device.startsWith("/dev/"): return
+  var e = volumeEntry(device[5 .. ^1])
+  while not e.isNil and result.smart.isNil:
+    if result.driver.isNil and e.conformsTo("IOBlockStorageDriver"): result.driver = e
+    if not e["NVMe SMART Capable"].isNil: result.smart = e
+    e = e.parent
+
+proc readSmart(service: IoEntry): Smart =
+  result = (-1.0, -1.0)
+  if service.isNil: return
+  var
+    plugIn: ptr ptr PlugIn
+    score: int32
+  if IOCreatePlugInInterfaceForService(service.handle, kIONVMeSMARTUserClientTypeID,
+      kIOCFPlugInInterfaceID, addr plugIn, addr score) != 0 or plugIn.isNil:
+    return
+  defer: discard IODestroyPlugInInterface(plugIn)
+  var found: pointer
+  discard plugIn[].QueryInterface(plugIn, CFUUIDGetUUIDBytes(kIONVMeSMARTInterfaceID), addr found)
+  if found.isNil: return
+  let log = cast[ptr ptr SmartPlugIn](found)
+  defer: discard log[].Release(log)
+  var data: SmartData
+  if log[].SMARTReadData(log, addr data) == 0 and data.TEMPERATURE > 0:
+    result = (data.TEMPERATURE.float - 273.15, max(0.0, 100 - data.PERCENTAGE_USED.float))
+
 proc readDrive*(): Option[DriveReading] =
-  var d: DriveReading
-  if ll_drive_io(addr d.readBytes, addr d.writtenBytes) == 0: return
+  if drive.isNil: drive = findDrive()
+  if drive.driver.isNil: return
+  let stats = drive.driver["Statistics"]
+  if not stats.isDict: return
   let now = getMonoTime()
   if smartAt.isNone or now - smartAt.get > cacheFor:
-    var temp, used: cdouble
-    smart = if ll_drive_smart(addr temp, addr used) != 0: (temp.float, max(0.0, 100 - used))
-            else: (-1.0, -1.0)
+    smart = readSmart(drive.smart)
     smartAt = some now
-  (d.tempC, d.health) = smart
-  some d
+  some DriveReading(readBytes: max(0, stats["Bytes (Read)"].integer).uint64,
+                    writtenBytes: max(0, stats["Bytes (Write)"].integer).uint64,
+                    tempC: smart.tempC, health: smart.health)
+
+proc finderAvailable(mount: string): uint64 =
+  ## Free space with what macOS would purge on demand (caches, local
+  ## snapshots) counted as free; 0 when the volume doesn't say. Asks another
+  ## process, so not for every sample.
+  let url = owned CFURLCreateFromFileSystemRepresentation(nil, mount.cstring, mount.len.clong, true)
+  if url.isNil: return
+  var value: CFTypeRef
+  if CFURLCopyResourcePropertyForKey(url.raw, importantUsageKey, addr value, nil):
+    result = max(0, owned(value).integer).uint64
 
 proc freeSpace*(mount: string; unused: uint64): uint64 =
   ## `unused` (what statfs calls available) plus what macOS would purge.
   let now = getMonoTime()
   if mount notin purgeable or now - purgeable[mount][0] > cacheFor:
-    let avail = ll_volume_available(mount.cstring)
+    let avail = finderAvailable(mount)
     purgeable[mount] = (now, if avail > unused: avail - unused else: 0'u64)
   unused + purgeable[mount][1]

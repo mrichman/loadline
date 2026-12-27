@@ -200,7 +200,7 @@ extension. Follow-ups moved to #16 and #17.
 Quit and force-quit, reveal in Finder / Explorer, a process tree view, and
 per-process disk and network I/O.
 
-Done in `src/loadline/procactions.nim` (with `native/process_macos.m`) and the
+Done in `src/loadline/procactions.nim` and the
 process card:
 
 - **Quit** asks the program to exit, so it can save its work or decline. On

@@ -9,25 +9,16 @@ type ThemeMode* = enum
 
 when defined(macosx):
   {.passL: "-framework AppKit".}
-  proc objc_getClass(name: cstring): pointer {.importc, header: "<objc/runtime.h>".}
-  proc sel_registerName(name: cstring): pointer {.importc, header: "<objc/runtime.h>".}
-  proc objc_msgSend() {.importc, header: "<objc/message.h>".}
-
-  type MsgSend1 = proc (self, sel, arg: pointer): pointer {.cdecl.}
-  let send1 = cast[MsgSend1](objc_msgSend)
-
-  proc nsString(s: string): pointer =
-    send1(objc_getClass("NSString"), sel_registerName("stringWithUTF8String:"),
-          cast[pointer](s.cstring))
+  import platform/objc
 
   proc applyNativeTheme*(window: pointer; mode: ThemeMode; effectiveDark: bool) =
     if window.isNil: return
-    var appearance: pointer = nil
-    if mode != tmSystem:
-      let name = if mode == tmDark: "NSAppearanceNameDarkAqua" else: "NSAppearanceNameAqua"
-      appearance = send1(objc_getClass("NSAppearance"),
-                         sel_registerName("appearanceNamed:"), nsString(name))
-    discard send1(window, sel_registerName("setAppearance:"), appearance)
+    autoreleasePool:
+      var appearance = ObjcId(nil)   # follows the system
+      if mode != tmSystem:
+        let name = if mode == tmDark: "NSAppearanceNameDarkAqua" else: "NSAppearanceNameAqua"
+        appearance = objcClass("NSAppearance").send(ObjcId, "appearanceNamed:", nsString(name))
+      ObjcId(window).send(void, "setAppearance:", appearance)
 
 elif defined(windows):
   {.passL: "-ldwmapi".}

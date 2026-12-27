@@ -8,118 +8,92 @@
 ##
 ## Windows has no unprivileged CPU temperature API, so temperature stays unknown.
 
+import std/[strutils, widestrs]
 import ../types
+import pdh
 
-{.passL: "-lpdh -lpowrprof".}
-{.emit: """/*INCLUDESECTION*/
-#ifndef _WIN32_WINNT
-#define _WIN32_WINNT 0x0A00
-#endif
-#include <windows.h>
-#include <pdh.h>
-#include <pdhmsg.h>
-#include <powerbase.h>
-#include <stdlib.h>
-#include <wchar.h>
+type
+  PowerInfo = object   # PROCESSOR_POWER_INFORMATION, documented but in no SDK header
+    number, maxMhz, currentMhz, mhzLimit, maxIdleState, currentIdleState: uint32
 
-/* documented but not declared in the SDK headers */
-typedef struct {
-  ULONG Number, MaxMhz, CurrentMhz, MhzLimit, MaxIdleState, CurrentIdleState;
-} LL_PROCESSOR_POWER_INFORMATION;
+  Clock = ref object
+    baseMhz: seq[float]
+    performance: Query
 
-/* One 'E'/'P' per logical CPU (group 0); returns 0 when every core has the same class. */
-static int ll_core_kinds(char *out, int max) {
-  DWORD len = 0;
-  GetLogicalProcessorInformationEx(RelationProcessorCore, NULL, &len);
-  if (len == 0) return 0;
-  char *buf = (char *)malloc(len);
-  int n = 0, minClass = 255, maxClass = 0;
-  unsigned char cls[256] = {0};
-  if (buf && GetLogicalProcessorInformationEx(RelationProcessorCore,
-        (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)buf, &len)) {
-    for (DWORD off = 0; off < len;) {
-      PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX e = (PSYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX)(buf + off);
-      /* PROCESSOR_RELATIONSHIP: BYTE Flags; BYTE EfficiencyClass; ... (older MinGW
-         headers call the second byte Reserved, so read it by offset) */
-      unsigned char c = ((unsigned char *)&e->Processor)[1];
-      KAFFINITY mask = e->Processor.GroupMask[0].Group == 0 ? e->Processor.GroupMask[0].Mask : 0;
-      for (int bit = 0; bit < (int)(sizeof(KAFFINITY) * 8) && bit < max && bit < 256; bit++) {
-        if (mask & ((KAFFINITY)1 << bit)) {
-          cls[bit] = c;
-          if (bit + 1 > n) n = bit + 1;
-        }
-      }
-      if (c < minClass) minClass = c;
-      if (c > maxClass) maxClass = c;
-      off += e->Size;
-    }
-  }
-  free(buf);
-  if (n == 0 || minClass == maxClass) return 0;
-  for (int i = 0; i < n; i++) out[i] = cls[i] == minClass ? 'E' : 'P';
-  return n;
-}
+const
+  RelationProcessorCore = 0'i32
+  ProcessorInformation = 11'i32
 
-static PDH_HQUERY ll_cpu_query;
-static PDH_HCOUNTER ll_cpu_perf;
-static ULONG ll_base_mhz[256];
-static int ll_cpu_ready = -1;
+{.push stdcall, importc.}
+proc GetActiveProcessorCount(group: uint16): uint32 {.dynlib: "kernel32".}
+proc GetLogicalProcessorInformationEx(relation: int32; buf: pointer;
+                                      len: ptr uint32): int32 {.dynlib: "kernel32".}
+proc CallNtPowerInformation(level: int32; input: pointer; inputLen: uint32;
+                            output: pointer; outputLen: uint32): int32 {.dynlib: "powrprof".}
+{.pop.}
 
-/* MHz per logical CPU (group 0), -1 where unknown; returns 0 until the
-   rate counter has two samples or when the counter is unavailable. */
-static int ll_cpu_freqs(double *out, int max) {
-  if (ll_cpu_ready < 0) {
-    ll_cpu_ready = 0;
-    SYSTEM_INFO si;
-    GetSystemInfo(&si);
-    ULONG cpus = si.dwNumberOfProcessors > 256 ? 256 : si.dwNumberOfProcessors;
-    LL_PROCESSOR_POWER_INFORMATION ppi[256];
-    if (CallNtPowerInformation(ProcessorInformation, NULL, 0, ppi,
-                               cpus * sizeof(ppi[0])) == 0)
-      for (ULONG i = 0; i < cpus; i++) ll_base_mhz[i] = ppi[i].MaxMhz;
-    if (PdhOpenQueryW(NULL, 0, &ll_cpu_query) == ERROR_SUCCESS &&
-        PdhAddEnglishCounterW(ll_cpu_query, L"\\Processor Information(*)\\% Processor Performance",
-                              0, &ll_cpu_perf) == ERROR_SUCCESS)
-      ll_cpu_ready = 1;
-  }
-  if (ll_cpu_ready != 1 || PdhCollectQueryData(ll_cpu_query) != ERROR_SUCCESS) return 0;
-  DWORD size = 0, count = 0;
-  if (PdhGetFormattedCounterArrayW(ll_cpu_perf, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100, &size,
-                                   &count, NULL) != (PDH_STATUS)PDH_MORE_DATA) return 0;
-  PDH_FMT_COUNTERVALUE_ITEM_W *items = (PDH_FMT_COUNTERVALUE_ITEM_W *)malloc(size);
-  int n = 0;
-  if (items && PdhGetFormattedCounterArrayW(ll_cpu_perf, PDH_FMT_DOUBLE | PDH_FMT_NOCAP100,
-                                            &size, &count, items) == ERROR_SUCCESS) {
-    for (int i = 0; i < max && i < 256; i++) out[i] = -1;
-    for (DWORD i = 0; i < count; i++) {
-      /* instances are "<group>,<cpu>" plus "_Total" and "<group>,_Total" */
-      const wchar_t *name = items[i].szName;
-      if (wcsncmp(name, L"0,", 2) != 0 || name[2] == L'_') continue;
-      int cpu = _wtoi(name + 2);
-      if (cpu < 0 || cpu >= max || cpu >= 256 || items[i].FmtValue.CStatus != ERROR_SUCCESS) continue;
-      if (ll_base_mhz[cpu] == 0) continue;
-      out[cpu] = ll_base_mhz[cpu] * items[i].FmtValue.doubleValue / 100.0;
-      if (cpu + 1 > n) n = cpu + 1;
-    }
-  }
-  free(items);
-  return n;
-}
-""".}
+# Thread-local: rates are measured from this thread's previous call.
+var clock {.threadvar.}: Clock
 
-proc ll_core_kinds(dst: ptr char; max: cint): cint {.importc, nodecl.}
-proc ll_cpu_freqs(dst: ptr cdouble; max: cint): cint {.importc, nodecl.}
-
-const maxCpus = 256
+proc parseCoreKinds*(data: openArray[byte]): seq[CoreKind] =
+  ## From SYSTEM_LOGICAL_PROCESSOR_INFORMATION_EX records, one per core: the
+  ## kind of each logical CPU in group 0. Empty when all cores are alike.
+  # Offsets into a record: Size 4, EfficiencyClass 9, GroupMask 32 (an
+  # affinity mask as wide as a pointer, then the group number).
+  const
+    maskAt = 32
+    groupAt = maskAt + sizeof(uint)
+  template read[T](at: int): T = cast[ptr T](unsafeAddr data[at])[]
+  var classes: seq[int]      # by logical CPU, -1 for gaps
+  var at = 0
+  while at + groupAt + 2 <= data.len:
+    let size = read[uint32](at + 4).int
+    if size == 0: break
+    if read[uint16](at + groupAt) == 0:
+      let mask = read[uint](at + maskAt)
+      for cpu in 0 ..< 8 * sizeof(uint):
+        if (mask and (1'u shl cpu)) != 0:
+          while classes.len <= cpu: classes.add -1
+          classes[cpu] = data[at + 9].int
+    at += size
+  if classes.len == 0: return
+  var lowest = 255
+  for c in classes:
+    if c >= 0: lowest = min(lowest, c)
+  if max(classes) == lowest: return
+  for c in classes:
+    result.add(if c < 0: ckUnknown elif c == lowest: ckEfficiency else: ckPerformance)
 
 proc coreKinds*(): seq[CoreKind] =
-  var buf: array[maxCpus, char]
-  let n = ll_core_kinds(addr buf[0], maxCpus)
-  for i in 0 ..< n:
-    result.add(if buf[i] == 'E': ckEfficiency else: ckPerformance)
+  var len: uint32
+  discard GetLogicalProcessorInformationEx(RelationProcessorCore, nil, addr len)
+  if len == 0: return
+  var buf = newSeq[byte](len.int)
+  if GetLogicalProcessorInformationEx(RelationProcessorCore, addr buf[0], addr len) != 0:
+    result = parseCoreKinds(buf.toOpenArray(0, len.int - 1))
+
+proc cpuOf*(instance: string): int =
+  ## The logical CPU of a counter instance "<group>,<cpu>" in group 0, or -1
+  ## for other groups and the totals ("_Total", "0,_Total").
+  result = -1
+  if instance.startsWith("0,"):
+    try: result = parseInt(instance[2 .. ^1])
+    except ValueError: discard
+
+proc openClock(): Clock =
+  result = Clock(performance: openQuery(r"\Processor Information(*)\% Processor Performance"))
+  var info = newSeq[PowerInfo](max(GetActiveProcessorCount(0).int, 1))
+  if CallNtPowerInformation(ProcessorInformation, nil, 0, addr info[0],
+                            uint32(info.len * sizeof(PowerInfo))) == 0:
+    for cpu in info: result.baseMhz.add cpu.maxMhz.float
 
 proc cpuFreqs*(): seq[float] =
-  var buf: array[maxCpus, cdouble]
-  let n = ll_cpu_freqs(addr buf[0], maxCpus)
-  result = newSeq[float](n)
-  for i in 0 ..< n: result[i] = buf[i]
+  ## MHz per logical CPU, -1 where unknown. Empty until the counter has two
+  ## samples, or when Windows doesn't have it.
+  if clock.isNil: clock = openClock()
+  if not clock.performance.collect: return
+  for (instance, percent) in clock.performance.values(0):
+    let cpu = cpuOf(instance)
+    if cpu notin 0 .. clock.baseMhz.high or clock.baseMhz[cpu] == 0: continue
+    while result.len <= cpu: result.add -1
+    result[cpu] = clock.baseMhz[cpu] * percent / 100

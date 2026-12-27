@@ -18,23 +18,6 @@ import windows_gpu, windows_cpu
 #include <psapi.h>
 #include <iphlpapi.h>
 #include <netioapi.h>
-
-/* MIB_IF_ROW2 keeps "is this real hardware" in a bitfield, which Nim can't
-   import, so this one helper stays in C. Filter drivers and virtual adapters
-   repeat the same traffic, so only hardware interfaces that are up count. */
-static void ll_net_totals(unsigned long long *rx, unsigned long long *tx) {
-  PMIB_IF_TABLE2 t = NULL;
-  *rx = 0; *tx = 0;
-  if (GetIfTable2(&t) != NO_ERROR) return;
-  for (ULONG i = 0; i < t->NumEntries; i++) {
-    MIB_IF_ROW2 *r = &t->Table[i];
-    if (!r->InterfaceAndOperStatusFlags.HardwareInterface) continue;
-    if (r->Type == IF_TYPE_SOFTWARE_LOOPBACK || r->OperStatus != IfOperStatusUp) continue;
-    *rx += r->InOctets;
-    *tx += r->OutOctets;
-  }
-  FreeMibTable(t);
-}
 """.}
 
 {.passL: "-lpsapi -liphlpapi -ladvapi32".}
@@ -71,6 +54,16 @@ type
   OSVERSIONINFOW {.importc, nodecl.} = object
     dwOSVersionInfoSize, dwMajorVersion, dwMinorVersion, dwBuildNumber: DWORD
 
+  # Field names are C expressions, so a flag inside a nested bit field works too.
+  MIB_IF_ROW2 {.importc, nodecl.} = object
+    InOctets, OutOctets: uint64
+    Type: DWORD
+    OperStatus: cint
+    isHardware {.importc: "InterfaceAndOperStatusFlags.HardwareInterface".}: uint8
+  MIB_IF_TABLE2 {.importc, nodecl.} = object
+    NumEntries: DWORD
+    Table: UncheckedArray[MIB_IF_ROW2]
+
   # SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION from ntdll (not in every SDK).
   ProcessorPerf = object
     idleTime, kernelTime, userTime: int64
@@ -85,6 +78,8 @@ var
   DRIVE_REMOVABLE {.importc, nodecl.}: cuint
   HKEY_LOCAL_MACHINE {.importc, nodecl.}: pointer
   RRF_RT_REG_SZ {.importc, nodecl.}: DWORD
+  IF_TYPE_SOFTWARE_LOOPBACK {.importc, nodecl.}: DWORD
+  IfOperStatusUp {.importc, nodecl.}: cint
 
 {.push importc, nodecl, stdcall.}
 proc GetSystemTimes(idle, kernel, user: ptr FILETIME): BOOL
@@ -109,8 +104,9 @@ proc GetLogicalProcessorInformation(buf: ptr SYSTEM_LOGICAL_PROCESSOR_INFORMATIO
 proc GetComputerNameW(buf: ptr Utf16Char; size: ptr DWORD): BOOL
 proc RegGetValueW(key: pointer; subKey, value: WideCString; flags: DWORD;
                   typ: ptr DWORD; data: pointer; size: ptr DWORD): clong
+proc GetIfTable2(table: ptr ptr MIB_IF_TABLE2): DWORD
+proc FreeMibTable(table: pointer)
 {.pop.}
-proc ll_net_totals(rx, tx: ptr uint64) {.importc, nodecl.}
 proc NtQuerySystemInformation(cls: cint; info: pointer; len: culong;
                               retLen: ptr culong): clong {.stdcall, dynlib: "ntdll.dll", importc.}
 proc RtlGetVersion(info: ptr OSVERSIONINFOW): clong {.stdcall, dynlib: "ntdll.dll", importc.}
@@ -206,6 +202,19 @@ proc readDisks(r: var Reading) =
     r.disks.add DiskReading(mount: $cast[WideCString](root), fsType: wstr(fsName),
                             total: total.QuadPart, free: avail.QuadPart)
 
+proc readNet(r: var Reading) =
+  var table: ptr MIB_IF_TABLE2
+  if GetIfTable2(addr table) != 0: return
+  defer: FreeMibTable(table)
+  for i in 0 ..< table.NumEntries.int:
+    let row = addr table.Table[i]
+    # Filter drivers and virtual adapters repeat the same traffic, so only
+    # hardware interfaces that are up count.
+    if row.isHardware == 0 or row.Type == IF_TYPE_SOFTWARE_LOOPBACK or
+       row.OperStatus != IfOperStatusUp: continue
+    r.net.rxBytes += row.InOctets
+    r.net.txBytes += row.OutOctets
+
 proc readProcs(r: var Reading) =
   let snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0)
   if snap == INVALID_HANDLE_VALUE: return
@@ -241,7 +250,7 @@ proc reading*(): Reading =
   result.cpuTempC = -1
   readMem(result)
   readDisks(result)
-  ll_net_totals(addr result.net.rxBytes, addr result.net.txBytes)
+  readNet(result)
   result.gpus = readGpus()
   readProcs(result)
   result.uptimeSec = GetTickCount64().float / 1000
