@@ -211,6 +211,7 @@
           <div class="proc-actions" role="toolbar" aria-label="Selected process">
             <button type="button" class="chip-btn" data-action="quit" disabled>Quit</button>
             <button type="button" class="chip-btn danger" data-action="forceQuit" disabled>Force Quit</button>
+            <button type="button" class="chip-btn" data-action="details" disabled title="Open files, connections and history (Enter)">Details</button>
             <button type="button" class="chip-btn" data-action="reveal" disabled data-reveal-label>Show in Finder</button>
           </div>
           <div class="segmented" role="radiogroup" aria-label="Process view" data-view="procView">
@@ -228,6 +229,7 @@
           </label>
         </div>
       </div>
+      <div class="proc-split">
       <div class="table-wrap">
         <table class="proc-table">
           <thead>
@@ -242,6 +244,28 @@
           <tbody id="procBody"></tbody>
         </table>
         <p class="empty" id="procEmpty" hidden>No matching processes</p>
+      </div>
+      <aside class="details" id="details" aria-labelledby="detailsName" hidden>
+        <header>
+          <div>
+            <h3 id="detailsName"></h3>
+            <p class="muted small" id="detailsNote"></p>
+          </div>
+          <button type="button" class="title-btn" id="detailsClose" aria-label="Close details" title="Close (Esc)">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"/></svg>
+          </button>
+        </header>
+        <div class="details-chart">
+          <span class="label">CPU</span><b id="detailsCpu"></b>
+          <div class="chart"><canvas id="detailsCpuChart"></canvas></div>
+        </div>
+        <div class="details-chart">
+          <span class="label">Memory</span><b id="detailsMem"></b>
+          <div class="chart"><canvas id="detailsMemChart"></canvas></div>
+        </div>
+        <dl id="detailsFacts"></dl>
+        <div id="detailsLists"></div>
+      </aside>
       </div>
     </section>
   </main>
@@ -318,6 +342,8 @@
   </dialog>
 
   <menu class="context-menu" id="procMenu" role="menu" hidden>
+    <li><button type="button" role="menuitem" data-action="details">Details</button></li>
+    <li class="sep" role="separator"></li>
     <li><button type="button" role="menuitem" data-action="quit">Quit</button></li>
     <li><button type="button" role="menuitem" data-action="forceQuit" class="danger">Force Quit</button></li>
     <li class="sep" role="separator"></li>

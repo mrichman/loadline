@@ -57,6 +57,8 @@ local web server and no Node.js.
   using that port.
 - Quit, Force Quit and Show in Finder / Explorer for the selected process, from the
   toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
+- Details of a process beside the list (double-click it, or `Enter`): CPU and memory history, user,
+  start time, parent, threads, program, folder, command line, open ports, connections and open files
 - Light, dark or system theme. The native title bar matches the chosen theme on all three OSes
   (light theme below).
 - Refresh interval of 0.5 s, 1 s, 2 s or 5 s; pause with `Space`
@@ -143,6 +145,7 @@ src/
     tui.nim  tuiview.nim    terminal dashboard: terminal I/O, and the frames it draws
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     procactions.nim         Quit, Force Quit and Reveal, with their safety checks
+    procdetails.nim         user, start time, open files and so on of one process
     ports.nim               open ports and connections of processes
     cmdline.nim             command lines of processes, for the process list
     procname.nim            full process names, which macOS and Linux cut short
@@ -173,6 +176,7 @@ tests/tpanel.nim            contents of the menu bar panels
 tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
 tests/ttuiview.nim          terminal frames fit every terminal size
 tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
+tests/tprocdetails.nim      process details, of the test itself and a child
 tests/tports.nim            open ports and connections, with sockets the test opens
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
 assets/                     icon (svg/png/ico/icns), logo lockup (lockup.svg, lockup-dark.svg),

@@ -21,7 +21,8 @@
 
 import std/[os, parseopt, strutils]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline, ports]
+                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline, ports,
+                procdetails]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -163,6 +164,10 @@ proc processCommands(pids: seq[int]): seq[string] {.api.} =
 proc processPorts(pids: seq[int]): seq[OpenPort] {.api.} =
   ## The TCP and UDP ports these processes have open.
   openPorts(pids)
+
+proc processDetails(pid: int; name: string): ProcessDetails {.api.} =
+  ## For the details panel. `name` must still match the PID.
+  readDetails(pid, name)
 
 # ---------------------------------------------------------------- Nim → page
 

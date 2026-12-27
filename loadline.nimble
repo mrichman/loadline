@@ -45,7 +45,7 @@ task dump, "Print one JSON snapshot of the system stats (no window)":
 
 task test, "Run the unit tests":
   for t in ["tsysinfo", "tsensors", "tnative", "ttraytext", "tpanel", "tmetrics", "ttuiview",
-            "tprocactions", "tports"]:
+            "tprocactions", "tprocdetails", "tports"]:
     exec "nim c -r --hints:off tests" / t & ".nim"
 
 task webview2, "Windows: download WebView2.h into vendor/webview2/":

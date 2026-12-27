@@ -29,6 +29,8 @@ const api = native ? {
   processCommands: (pids) => window.__ll_processCommands(pids),
   /** @param {number[]} pids */
   processPorts: (pids) => window.__ll_processPorts(pids),
+  /** @param {number} pid @param {string} name */
+  processDetails: (pid, name) => window.__ll_processDetails(pid, name),
 } : createMockBackend();
 
 // What the tray icon is called where it lives.
@@ -208,6 +210,7 @@ const mod = isMac ? "⌘" : "Ctrl+";
 $("findKey").textContent = isMac ? "⌘F" : "Ctrl F";
 $("shortcutList").innerHTML = [
   ["Pause or resume", "Space"], ["Filter processes", `${mod}F`],
+  ["Details of the selected process", "Enter"],
   ["Clear filter", "Esc"], ["Settings", `${mod},`],
 ].map(([what, key]) => `<dt>${what}</dt><dd><kbd>${key}</kbd></dd>`).join("");
 
@@ -270,7 +273,9 @@ document.querySelector(".proc-table thead").addEventListener("click", (e) => {
 window.llOnSample = (snapshot) => {
   if (state.paused) return;   // one may already be on its way when pausing
   try {
+    recordHistory(snapshot);
     render(snapshot);
+    updateDetails(snapshot);
   } catch (err) {
     console.error("render failed", err);
   }
@@ -790,11 +795,165 @@ function renderProcs() {
 /** @param {{pid: number, name: string} | null} p */
 function selectProc(p) {
   state.selected = p ? { pid: p.pid, name: p.name } : null;
+  if (p && !$("details").hidden) showDetails(p);   // follows the selection
   for (const b of document.querySelectorAll(".proc-actions button")) b.disabled = !p;
   for (const tr of $("procBody").children) {
     tr.classList.toggle("selected", Boolean(p) && Number(tr.dataset.pid) === p.pid);
   }
 }
+
+// ---- the details panel
+
+const historyLength = 120;   // samples, as in the other charts
+/** @type {Map<number, {name: string, times: number[], cpu: number[], mem: number[]}>}
+ *  Recent CPU and memory of every process, so the charts start out filled. */
+const procHistory = new Map();
+
+/** @param {Snapshot} s */
+function recordHistory(s) {
+  const alive = new Set();
+  for (const p of s.procs) {
+    alive.add(p.pid);
+    let h = procHistory.get(p.pid);
+    if (!h || h.name !== p.name) procHistory.set(p.pid, h = { name: p.name, times: [], cpu: [], mem: [] });
+    h.times.push(s.time); h.cpu.push(p.cpu); h.mem.push(p.mem);
+    if (h.times.length > historyLength) { h.times.shift(); h.cpu.shift(); h.mem.shift(); }
+  }
+  const shown = details.proc?.pid;   // an exited process keeps its charts while shown
+  for (const pid of procHistory.keys()) if (!alive.has(pid) && pid !== shown) procHistory.delete(pid);
+}
+
+const detailsEvery = 2000;   // ms
+const details = {
+  /** @type {{pid: number, name: string} | null} */
+  proc: null,
+  readAt: -Infinity,
+  exited: false,
+  cpu: new TimeChart($("detailsCpuChart"), {
+    series: [{ key: "cpu", label: "CPU", color: "--cpu" }], capacity: historyLength,
+    minMax: 10, axis: false, format: (v) => fmtPct(v, 1),
+  }),
+  mem: new TimeChart($("detailsMemChart"), {
+    series: [{ key: "mem", label: "Memory", color: "--mem" }], capacity: historyLength,
+    minMax: 1024 * 1024, axis: false, format: (v) => fmtBytes(v),
+  }),
+};
+charts.detailsCpu = details.cpu;   // redrawn when the theme changes
+charts.detailsMem = details.mem;
+
+/** @param {{pid: number, name: string}} p */
+function showDetails(p) {
+  const same = details.proc?.pid === p.pid && details.proc.name === p.name;
+  $("details").hidden = false;
+  if (same) return;
+  details.proc = { pid: p.pid, name: p.name };
+  details.readAt = -Infinity;
+  details.exited = false;
+  $("detailsName").textContent = p.name;
+  $("detailsFacts").textContent = $("detailsLists").textContent = "";
+  $("details").scrollTop = 0;
+  if (state.last) updateDetails(state.last);
+}
+
+function closeDetails() {
+  $("details").hidden = true;
+  details.proc = null;
+}
+$("detailsClose").addEventListener("click", closeDetails);
+
+/** @param {Snapshot} s */
+function updateDetails(s) {
+  const shown = details.proc;
+  if (!shown) return;
+  const p = s.procs.find((q) => q.pid === shown.pid && q.name === shown.name);
+  const h = procHistory.get(shown.pid);
+  if (h && h.name === shown.name) {
+    details.cpu.show(h.times, [h.cpu]);
+    details.mem.show(h.times, [h.mem]);
+  }
+  if (!p) details.exited = true;
+  $("detailsNote").textContent = `PID ${shown.pid}` + (details.exited ? " · Exited" : "");
+  $("detailsCpu").textContent = p && !details.exited ? fmtPct(p.cpu, 1) : "—";
+  $("detailsMem").textContent = p && !details.exited ? fmtBytes(p.mem) : "—";
+  if (!details.exited && performance.now() - details.readAt >= detailsEvery) readDetails(shown, p);
+}
+
+/** @param {{pid: number, name: string}} shown @param {ProcSnapshot} p */
+async function readDetails(shown, p) {
+  details.readAt = performance.now();
+  let d;
+  try { d = await api.processDetails(shown.pid, shown.name); } catch (_) { return; }
+  if (details.proc !== shown || !d.found) return;   // another one was picked, or it's gone
+
+  const parent = state.last?.procs.find((q) => q.pid === p.ppid);
+  const windows = document.documentElement.dataset.platform === "windows";
+  const started = d.started ? new Date(d.started) : null;
+  setFacts([
+    ["User", d.user],
+    ["Started", started && `${started.toLocaleString()} (${fmtUptime(Math.max(0, (Date.now() - d.started) / 1000))} ago)`],
+    ["Parent", parent ? `${parent.name} (${p.ppid})` : p.ppid ? `PID ${p.ppid}` : ""],
+    ["Threads", d.threads || ""],
+    [windows ? "Handles" : "Open files", d.descriptors >= 0 ? d.descriptors : ""],
+    ["Program", d.path, true],
+    ["Folder", d.folder, true],
+    ["Command", d.command, true],
+  ]);
+  const at = (address, port) => `${address.includes(":") ? `[${address}]` : address || "*"}:${port}`;
+  setList("ports", "Open ports", d.ports.map((o) =>
+    `${o.protocol} ${o.port}${o.address ? ` (${o.address})` : ""}`), true);
+  setList("connections", "Connections", d.connections.map((c) =>
+    `${c.protocol} ${at(c.address, c.port)} → ${at(c.remote, c.remotePort)}${c.state ? `  ${c.state}` : ""}`), false);
+  setList("files", "Files", d.files, false);
+}
+
+/** Label, value and whether it's shown in monospace; ones without a value are left out. */
+function setFacts(facts) {
+  const dl = $("detailsFacts");
+  const known = facts.filter(([, value]) => value !== "" && value != null);
+  if (dl.children.length !== known.length * 2) {
+    dl.textContent = "";
+    for (let i = 0; i < known.length; i++) {
+      dl.append(document.createElement("dt"), document.createElement("dd"));
+    }
+  }
+  known.forEach(([label, value, mono], i) => {
+    const [dt, dd] = [dl.children[i * 2], dl.children[i * 2 + 1]];
+    dt.textContent = label;
+    dd.classList.toggle("mono", Boolean(mono));
+    if (dd.textContent !== String(value)) dd.textContent = value;   // keeps a text selection
+  });
+}
+
+const maxListed = 500;
+/** A list that can be folded; it stays as the user left it between updates. */
+function setList(id, label, items, open) {
+  let el = $("detailsLists").querySelector(`[data-list="${id}"]`);
+  if (!el) {
+    el = document.createElement("details");
+    el.dataset.list = id;
+    el.open = open;
+    el.innerHTML = "<summary></summary><ul></ul>";
+    $("detailsLists").append(el);
+  }
+  el.hidden = items.length === 0;
+  const text = items.slice(0, maxListed);
+  if (items.length > maxListed) text.push(`… and ${items.length - maxListed} more`);
+  if (el.dataset.items === text.join("\n")) return;
+  el.dataset.items = text.join("\n");
+  el.querySelector("summary").innerHTML = `${label} <span>${items.length}</span>`;
+  el.querySelector("ul").replaceChildren(...text.map((t) => {
+    const li = document.createElement("li");
+    li.textContent = t;
+    return li;
+  }));
+}
+
+$("procBody").addEventListener("dblclick", (e) => {
+  const tr = e.target.closest("tr");
+  if (!tr || e.target.closest(".twisty")) return;
+  const p = procByPid(Number(tr.dataset.pid));
+  if (p) { selectProc(p); showDetails(p); }
+});
 
 // ---- maximizing the card to the whole window
 
@@ -872,9 +1031,11 @@ for (const b of document.querySelectorAll('[data-view="procView"] button')) {
 document.addEventListener("keydown", (e) => {
   if (document.querySelector("dialog[open]") || e.target instanceof HTMLInputElement) return;
   if (e.key === "Escape" && !$("procMenu").hidden) { hideProcMenu(); return; }
+  if (e.key === "Escape" && !$("details").hidden) { closeDetails(); return; }
   if (e.key === "Escape" && !state.selected) { setProcsMaximized(false); return; }
   if (!state.selected) return;
   if (e.key === "Escape") selectProc(null);
+  else if (e.key === "Enter" && !e.target.closest("button, summary")) showDetails(state.selected);
   else if (e.key === "Delete" || (e.key === "Backspace" && (e.metaKey || e.ctrlKey))) {
     e.preventDefault();
     procAction(e.altKey || e.shiftKey ? "forceQuit" : "quit");
@@ -932,7 +1093,9 @@ async function procAction(action) {
   if (!sel) return;
   const { pid, name } = sel;
   try {
-    if (action === "copyPid") {
+    if (action === "details") {
+      showDetails(sel);
+    } else if (action === "copyPid") {
       if (copyText(String(pid))) toast(`Copied PID ${pid}`);
     } else if (action === "copyCommand") {
       const [text] = await api.processCommands([pid]);
@@ -1023,6 +1186,15 @@ function createMockBackend() {
       ...Array.from({ length: pid % 7 }, (_, i) =>
         ({ pid, protocol: "TCP", port: 3000 + pid + i, address: i % 2 ? "" : "localhost" })),
     ]),
+    processDetails: async (pid, name) => ({
+      found: true, path: `/Applications/${name}.app/Contents/MacOS/${name}`,
+      command: (await mock.processCommands([pid]))[0], user: "me", folder: "/",
+      started: Date.now() - pid * 60000, threads: pid % 40 + 1, descriptors: pid % 90 + 12,
+      files: Array.from({ length: pid % 30 }, (_, i) => `/Users/me/Library/Caches/${name}/item ${i}.db`),
+      connections: Array.from({ length: pid % 5 }, (_, i) => ({ pid, protocol: "TCP", state: "Connected",
+        address: "192.0.2.10", port: 50000 + i, remote: i % 2 ? "2001:db8::1" : "198.51.100.7", remotePort: 443 })),
+      ports: await mock.processPorts([pid]),
+    }),
     processCommands: async (pids) => pids.map((pid) => {
       const name = procs.find((p) => p.pid === pid)?.name;
       return !name || name === "kernel_task" ? "" : `/Applications/${name}.app/Contents/MacOS/${name} ` +

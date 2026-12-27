@@ -42,6 +42,14 @@ class TimeChart {
     if (this.hover >= 0) this.showTip();
   }
 
+  /** Shows arrays kept elsewhere instead of pushed points. */
+  show(times, data) {
+    this.times = times;
+    this.data = data;
+    this.draw();
+    if (this.hover >= 0) this.showTip();
+  }
+
   geometry() {
     const w = this.canvas.clientWidth, h = this.canvas.clientHeight;
     const left = this.opts.axis ? (this.axisW || 38) : 0, top = 6;

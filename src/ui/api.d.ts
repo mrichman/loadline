@@ -63,6 +63,32 @@ interface OpenPort {
   address: string;
 }
 
+type SocketState = "" | "Closed" | "Listening" | "Connecting" | "Accepting" | "Connected" | "Closing";
+
+interface ProcSocket {
+  pid: number;
+  protocol: string;
+  address: string;
+  remote: string;
+  port: number;
+  remotePort: number;
+  state: SocketState;
+}
+
+interface ProcessDetails {
+  found: boolean;
+  path: string;
+  command: string;
+  user: string;
+  folder: string;
+  started: number;
+  threads: number;
+  descriptors: number;
+  files: string[];
+  connections: ProcSocket[];
+  ports: OpenPort[];
+}
+
 interface CoreGroup {
   kind: string;
   name: string;
@@ -172,6 +198,7 @@ interface Window {
   __ll_revealProcess(pid: number, name: string): Promise<ActionResult>;
   __ll_processCommands(pids: number[]): Promise<string[]>;
   __ll_processPorts(pids: number[]): Promise<OpenPort[]>;
+  __ll_processDetails(pid: number, name: string): Promise<ProcessDetails>;
   llOnSample?(snapshot: Snapshot): void;
   llCommand?(command: string): void;
 }
