@@ -173,6 +173,9 @@ proc showProgramFile*(pid: int; name: string): ActionResult =
     if SHOpenFolderAndSelectItems(item, 0, nil, 0) < 0:
       return fail("Explorer couldn't open " & path & ".")
   else:
+    # These would run as root too, found through PATH.
+    if geteuid() == 0:
+      return fail("Not available while Loadline runs as administrator. Its program file is " & path & ".")
     # The freedesktop file-manager interface selects the file (Nautilus,
     # Dolphin, Nemo, Thunar...); without it, open the folder instead.
     let uri = "file://" & path.multiReplace(("%", "%25"), (" ", "%20"), ("#", "%23"), ("'", "%27"))

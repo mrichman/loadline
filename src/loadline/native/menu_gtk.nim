@@ -78,6 +78,7 @@ proc install*(window, widget: pointer; about: AboutInfo; onCommand: CommandHandl
 
   let file = bar.addMenu("_File")
   file.add "_Preferences…", mcSettings, ','
+  if about.offerAdmin: file.add "_Relaunch as Administrator…", mcAdmin
   file.separator
   file.add "_Quit", mcQuit, 'q'
 

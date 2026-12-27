@@ -475,6 +475,12 @@ kbd {
 .details ul { margin: 0; padding: 0; list-style: none; }
 .details li { padding: 2px 0; color: var(--text-2); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
 
+.link-btn {
+  appearance: none; border: 0; background: none; padding: 0; cursor: pointer;
+  color: var(--cpu); font: inherit;
+}
+.link-btn:hover { text-decoration: underline; }
+.status.admin { color: var(--warn); }
 .proc-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .proc-table th {
   position: sticky; top: 0; z-index: 1;

@@ -59,6 +59,8 @@ local web server and no Node.js.
   toolbar, a right-click menu or the keyboard (see [Process actions](#process-actions))
 - Details of a process beside the list (double-click it, or `Enter`): CPU and memory history, user,
   start time, parent, threads, program, folder, command line, open ports, connections and open files
+- _Show all…_ relaunches Loadline as administrator, to see and quit every user's processes
+  (see [Administrator rights](#administrator-rights))
 - Light, dark or system theme. The native title bar matches the chosen theme on all three OSes
   (light theme below).
 - Refresh interval of 0.5 s, 1 s, 2 s or 5 s; pause with `Space`
@@ -97,7 +99,7 @@ nimble dump      # print one JSON snapshot of the stats and exit
 nimble bundle    # macOS: universal (arm64 + x86_64) "Loadline.app" in dist/
 ```
 
-The binary also accepts `--tui`, `--serve`, `--interval`, `--debug`, `--dump`,
+The binary also accepts `--admin`, `--tui`, `--serve`, `--interval`, `--debug`, `--dump`,
 `--api-types`, `--version` and `--help`. On Windows the release build makes two
 exes from the same code: `loadline.exe` (the window) and `loadline-cli.exe`
 (console program, for `--tui`, `--serve` and `--dump`).
@@ -146,6 +148,7 @@ src/
     serve.nim  metrics.nim  HTTP server, and the Prometheus text format
     procactions.nim         Quit, Force Quit and Reveal, with their safety checks
     procdetails.nim         user, start time, open files and so on of one process
+    elevate.nim             relaunching as administrator
     ports.nim               open ports and connections of processes
     cmdline.nim             command lines of processes, for the process list
     procname.nim            full process names, which macOS and Linux cut short
@@ -176,7 +179,7 @@ tests/tpanel.nim            contents of the menu bar panels
 tests/tmetrics.nim          Prometheus output: names, units, escaping, well-formedness
 tests/ttuiview.nim          terminal frames fit every terminal size
 tests/tprocactions.nim      quit / force quit / reveal against child processes the test starts
-tests/tprocdetails.nim      process details, of the test itself and a child
+tests/tprocdetails.nim      process details, and relaunching as administrator without the password part
 tests/tports.nim            open ports and connections, with sockets the test opens
 vendor/webview/             webview/webview 0.12.0 (MIT), compiled into the binary
 assets/                     icon (svg/png/ico/icns), logo lockup (lockup.svg, lockup-dark.svg),
@@ -268,6 +271,22 @@ is what makes copy, paste and select-all work in the process filter. The
 native code is in `src/loadline/native/`. With GTK 4 the window has no menu
 bar.
 
+### Administrator rights
+
+Without them, macOS hides other users' processes completely, and Linux and
+Windows hide some of their details. To get them, click _Show all…_ above the
+process list, use _Relaunch as Administrator…_ in the menu or Settings, or
+start Loadline with `loadline --admin`.
+
+- The system asks for the password in its own dialog (Authorization Services on
+  macOS, UAC on Windows, polkit's `pkexec` on Linux); Loadline never sees it.
+- Loadline then restarts, and shows _Administrator_ at the top. Quit and reopen
+  it to go back.
+- On macOS and Linux it runs as root, but uses your settings, and reads and
+  writes that file with your rights. The web view keeps its data in root's home
+  folder, so nothing of root's ends up in yours.
+- `sudo loadline --tui` and `sudo loadline --serve` work as well.
+
 ### Process actions
 
 Select a process (click it, or use `↑` / `↓`). Then use the toolbar buttons,
@@ -287,8 +306,8 @@ right-click it, or use the keyboard:
   - a PID that now belongs to a different program than the row showed, which
     happens when a process exits and its PID is reused.
 - **Permissions:** processes owned by other users or by the system need
-  `sudo` / administrator rights, and Loadline says so instead of failing
-  silently.
+  [administrator rights](#administrator-rights), and Loadline says so instead
+  of failing silently.
 - **Tree view:** List / Tree shows parents and children. Click ▶ to collapse
   or expand a branch. Filtering keeps the matching processes' parents, so you
   can see where they sit in the tree.

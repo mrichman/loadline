@@ -29,6 +29,7 @@
     </div>
 
     <div class="controls">
+      <span class="status admin" id="adminBadge" hidden title="Loadline sees every user's processes. Quit and reopen it to go back to normal rights.">Administrator</span>
       <span class="status" id="status"><span class="dot"></span><span id="statusText">Live</span></span>
 
       <div class="segmented" role="radiogroup" aria-label="Refresh interval" data-setting="interval">
@@ -205,7 +206,9 @@
               <svg viewBox="0 0 24 24" class="i-restore" aria-hidden="true"><path d="M19 11h-6V5M13 11l7-7M5 13h6v6M11 13l-7 7"/></svg>
             </button>
           </div>
-          <p class="muted" id="procNote">—</p>
+          <p class="muted"><span id="procNote">—</span>
+            <button type="button" class="link-btn" id="adminLink" hidden
+                    title="Relaunch Loadline as administrator">Show all…</button></p>
         </div>
         <div class="proc-tools">
           <div class="proc-actions" role="toolbar" aria-label="Selected process">
@@ -313,6 +316,10 @@
           <button type="button" data-item="ssd" title="Space used on the system volume">SSD</button>
           <button type="button" data-item="net" title="Download and upload, KB/s">Network</button>
         </div>
+      </div>
+      <div class="field" id="adminField" hidden>
+        <span>Every user's processes</span>
+        <button type="button" class="secondary" id="adminBtn">Relaunch as Administrator…</button>
       </div>
       <p class="muted small field-note" id="trayNote" hidden>Closing the window keeps Loadline running; quit from the icon's menu.</p>
       <div class="shortcuts">

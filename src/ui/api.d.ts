@@ -7,6 +7,8 @@ interface AppMeta {
   nim: string;
   platform: string;
   tray: boolean;
+  admin: boolean;
+  canElevate: boolean;
 }
 
 interface SystemInfo {
@@ -187,6 +189,8 @@ interface Snapshot {
   procVisible: number;
 }
 
+type Elevation = "elStarted" | "elCancelled" | "elFailed";
+
 interface Window {
   __ll_appInfo(): Promise<AppMeta>;
   __ll_systemInfo(): Promise<SystemInfo>;
@@ -199,6 +203,8 @@ interface Window {
   __ll_processCommands(pids: number[]): Promise<string[]>;
   __ll_processPorts(pids: number[]): Promise<OpenPort[]>;
   __ll_processDetails(pid: number, name: string): Promise<ProcessDetails>;
+  __ll_relaunchAsAdmin(): Promise<null>;
   llOnSample?(snapshot: Snapshot): void;
   llCommand?(command: string): void;
+  llElevation?(outcome: Elevation, message: string): void;
 }

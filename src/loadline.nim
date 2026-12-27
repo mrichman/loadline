@@ -19,10 +19,10 @@
 ## dashboard (`loadline/tui.nim`), and `--serve`, Prometheus metrics over HTTP
 ## (`loadline/serve.nim`).
 
-import std/[os, parseopt, strutils]
+import std/[os, parseopt, strutils, typedthreads]
 import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline, ports,
-                procdetails]
+                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline, ports, procdetails,
+                elevate]
 
 const
   # "/" join instead of std/os `/`, which would use the target's separator
@@ -54,6 +54,8 @@ type
   AppMeta = object
     name, version, nim, platform: string
     tray: bool                    ## a tray / menu bar icon is possible here
+    admin: bool                   ## running with administrator rights
+    canElevate: bool              ## and if not, can be relaunched with them
 
   TempUnit = enum
     tuCelsius = "C", tuFahrenheit = "F"
@@ -97,15 +99,16 @@ var view: Webview
 proc settingsPath*(): string =
   ## ~/Library/Application Support on macOS, %APPDATA% on Windows,
   ## $XDG_CONFIG_HOME (~/.config) on Linux.
-  let base = when defined(macosx): getHomeDir() / "Library" / "Application Support"
-             else: getConfigDir()
+  let home = if settingsHome().len > 0: settingsHome() else: getHomeDir()
+  let base = when defined(macosx): home / "Library" / "Application Support"
+             else: (if settingsHome().len > 0: home / ".config" else: getConfigDir())
   base / AppName / "settings.json"
 
 # ---------------------------------------------------------------- page → Nim
 
 proc appInfo(): AppMeta {.api.} =
   AppMeta(name: AppName, version: AppVersion, nim: NimVersion, platform: platformName,
-          tray: trayAvailable())
+          tray: trayAvailable(), admin: isAdmin(), canElevate: canElevate())
 
 proc systemInfo(): SystemInfo {.api.} = readSystemInfo()
 
@@ -113,15 +116,18 @@ proc loadSettings(): Settings {.api.} =
   result = defaultSettings
   try:
     # Onto the defaults, so settings newer than the file keep theirs.
-    result.fromJson(parseFile(settingsPath()),
+    var saved: JsonNode
+    withSettingsRights: saved = parseFile(settingsPath())
+    result.fromJson(saved,
                     Joptions(allowExtraKeys: true, allowMissingKeys: true))
     if result.interval <= 0: result.interval = defaultSettings.interval
   except CatchableError:
     result = defaultSettings   # first run or unreadable file
 
 proc saveSettings(settings: Settings) {.api.} =
-  createDir(settingsPath().parentDir)
-  writeFile(settingsPath(), settings.toJs.pretty)
+  withSettingsRights:
+    createDir(settingsPath().parentDir)
+    writeFile(settingsPath(), settings.toJs.pretty)
 
 proc setNativeTheme(mode: ThemeMode; dark: bool) {.api.} =
   applyNativeTheme(view.nativeWindow, mode, dark)
@@ -169,6 +175,12 @@ proc processDetails(pid: int; name: string): ProcessDetails {.api.} =
   ## For the details panel. `name` must still match the PID.
   readDetails(pid, name)
 
+proc askForAdmin() {.gcsafe.}
+
+proc relaunchAsAdmin() {.api.} =
+  ## Asks for administrator rights; `llElevation` reports how that went.
+  askForAdmin()
+
 # ---------------------------------------------------------------- Nim → page
 
 proc llOnSample(snapshot: Snapshot) {.jsEvent.}
@@ -176,6 +188,9 @@ proc llOnSample(snapshot: Snapshot) {.jsEvent.}
 
 proc llCommand(command: string) {.jsEvent.}
   ## A native menu command: "settings", "pause", "theme:dark", ...
+
+proc llElevation(outcome: Elevation; message: string) {.jsEvent.}
+  ## How `relaunchAsAdmin` went. This copy exits right after "elStarted".
 
 const apiTypes = apiTypeScript()
 
@@ -203,6 +218,31 @@ proc onSnapshot(snap: sink Snapshot) =
   refreshTray()
   llOnSample(snap)
 
+# The password dialog can stay open for minutes, so a thread waits for it.
+type ElevationResult = tuple[outcome: Elevation, message: string]
+var
+  elevating: bool
+  elevationThread: Thread[tuple[view: Webview, window: pointer]]
+
+proc onElevation(w: Webview; arg: pointer) {.cdecl.} =
+  let p = cast[ptr ElevationResult](arg)
+  let r = move(p[])
+  deallocShared(p)
+  joinThread(elevationThread)
+  elevating = false
+  llElevation(r.outcome, r.message)
+  if r.outcome == elStarted: view.terminate()   # the new copy is waiting for that
+
+proc askForAdmin() =
+  {.cast(gcsafe).}:   # UI thread only
+    if elevating or not canElevate(): return
+    elevating = true
+    createThread(elevationThread, proc (arg: tuple[view: Webview, window: pointer]) {.thread.} =
+      let p = createShared(ElevationResult)
+      p[] = startAsAdmin(arg.window)
+      arg.view.dispatch(onElevation, p),
+      (view, view.nativeWindow))
+
 proc onMenuCommand(cmd: MenuCommand) =
   ## Menu clicks arrive on the UI thread, so the page can be called directly.
   case cmd
@@ -216,6 +256,7 @@ proc onMenuCommand(cmd: MenuCommand) =
   of mcInterval1000: llCommand("interval:1000")
   of mcInterval2000: llCommand("interval:2000")
   of mcInterval5000: llCommand("interval:5000")
+  of mcAdmin: askForAdmin()
   of mcQuit: view.terminate()
   of mcNone, mcAbout, mcShow: discard
 
@@ -242,7 +283,7 @@ proc runApp(debug: bool) =
   bindApi(view)
   installMenu(view, AboutInfo(
     name: AppName, version: AppVersion, copyright: AppCopyright, license: AppLicense,
-    iconPng: iconPng,
+    iconPng: iconPng, offerAdmin: canElevate(),
     comments: "A cross-platform system monitor built with Nim " & NimVersion &
               " and the system web view."), onMenuCommand)
   installTray(view, AppName, iconPng, onMenuCommand)
@@ -266,6 +307,8 @@ Usage: loadline [options]
   --tui             terminal dashboard (q quits)
   --serve[:ADDR]    Prometheus metrics at http://ADDR/metrics; ADDR is a port
                     or host:port, default 127.0.0.1:9100
+  --admin           open the window with administrator rights, to see and quit
+                    every user's processes; the system asks for the password
   --interval:MS     sampling interval for --tui and --serve
                     (default: the window's setting for --tui, 5000 for --serve)
   --dump            print one JSON snapshot and exit
@@ -301,6 +344,8 @@ when isMainModule:
     mode = ""
     serveAt = ""
     interval = 0
+    admin = false
+    settingsUid = -1
   for kind, key, val in getopt():
     case key
     of "dump", "tui", "api-types", "version", "v", "help", "h": mode = key
@@ -314,11 +359,22 @@ when isMainModule:
         stderr.writeLine "--interval wants milliseconds between 100 and 3600000"
         quit 1
     of "debug": debug = true
+    of "admin": admin = true
+    # The next two are for the copy that `startAsAdmin` starts.
+    of "after": waitForExit(try: parseInt(val) except ValueError: 0)
+    of "user": settingsUid = (try: parseInt(val) except ValueError: -1)
     else:
       useParentConsole()
       stderr.writeLine "unknown option: ", key, " (try --help)"
       quit 1
   if mode.len > 0: useParentConsole()
+  useSettingsOf(settingsUid)
+  if admin and mode.len == 0 and not isAdmin():
+    let (outcome, message) = startAsAdmin()
+    if outcome == elFailed:
+      useParentConsole()
+      stderr.writeLine "--admin: ", message
+    quit(if outcome == elStarted: 0 else: 1)
   case mode
   of "": runApp(debug)
   of "dump": dump()

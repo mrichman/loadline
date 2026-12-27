@@ -109,6 +109,7 @@ proc install*(window, widget: pointer; about: AboutInfo; onCommand: CommandHandl
     main.add "About " & about.name, mcAbout
     main.addSeparator
     main.add "Settings…", mcSettings, ","
+    if about.offerAdmin: main.add "Relaunch as Administrator…", mcAdmin
     main.addSeparator
     app().call("setServicesMenu:", main.addMenu("Services"))
     main.addSeparator

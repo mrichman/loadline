@@ -31,6 +31,7 @@ const api = native ? {
   processPorts: (pids) => window.__ll_processPorts(pids),
   /** @param {number} pid @param {string} name */
   processDetails: (pid, name) => window.__ll_processDetails(pid, name),
+  relaunchAsAdmin: () => window.__ll_relaunchAsAdmin(),
 } : createMockBackend();
 
 // What the tray icon is called where it lives.
@@ -82,6 +83,7 @@ const state = {
   sort: { key: "cpu", asc: false },
   filter: "",
   view: "list",                 // or "tree"
+  canElevate: false,            // can be relaunched as administrator
   /** @type {Set<number>} */
   collapsed: new Set(),         // tree view: PIDs whose children are hidden
   /** @type {{pid: number, name: string} | null} */
@@ -303,6 +305,9 @@ function renderStatic(info, app) {
   $("builtWith").textContent = `Nim ${app.nim ?? "—"} · v${app.version ?? "—"}`;
   $("aboutLine").textContent = `${app.name} ${app.version} · Nim ${app.nim}`;
   $("trayField").hidden = !app.tray;
+  $("adminBadge").hidden = !app.admin;
+  $("adminField").hidden = !app.canElevate;
+  state.canElevate = app.canElevate;
   const reveal = { macos: "Show in Finder", windows: "Show in Explorer" }[app.platform] ?? "Show in File Manager";
   for (const el of document.querySelectorAll("[data-reveal-label]")) el.textContent = reveal;
   if (app.platform === "windows") {
@@ -787,9 +792,9 @@ function renderProcs() {
   $("procEmpty").hidden = rows.length > 0;
 
   const hidden = s.procCount - s.procVisible;
-  $("procNote").textContent = `${s.procVisible} processes` +
-    (hidden > 0 ? ` · ${hidden} more owned by other users or protected` : "") +
-    " · CPU % per core";
+  $("procNote").textContent = `${s.procVisible} processes · CPU % per core` +
+    (hidden > 0 ? ` · ${hidden} more owned by other users or protected` : "");
+  $("adminLink").hidden = !(hidden > 0 && state.canElevate);
 }
 
 /** @param {{pid: number, name: string} | null} p */
@@ -954,6 +959,19 @@ $("procBody").addEventListener("dblclick", (e) => {
   const p = procByPid(Number(tr.dataset.pid));
   if (p) { selectProc(p); showDetails(p); }
 });
+
+// ---- relaunching as administrator
+
+function askForAdmin() {
+  $("settings").close();
+  api.relaunchAsAdmin().catch((err) => toast(`Couldn't relaunch: ${err}`, true));
+}
+$("adminLink").addEventListener("click", askForAdmin);
+$("adminBtn").addEventListener("click", askForAdmin);
+window.llElevation = (outcome, message) => {
+  if (outcome === "elStarted") toast("Relaunching as administrator…");
+  else if (outcome === "elFailed") toast(`Couldn't relaunch as administrator: ${message}`, true);
+};
 
 // ---- maximizing the card to the whole window
 
@@ -1174,7 +1192,8 @@ function createMockBackend() {
       cpuModel: "Mock CPU", logicalCores: cores, physicalCores: cores, totalMemory: 32 * 2 ** 30,
       coreKinds: kinds,
     }),
-    appInfo: async () => ({ name: "Loadline", version: "dev", nim: "—", platform: "web", tray: params.has("tray") }),
+    appInfo: async () => ({ name: "Loadline", version: "dev", nim: "—", platform: "web", tray: params.has("tray"),
+      admin: params.has("admin"), canElevate: !params.has("admin") }),
     loadSettings: async () => settings,
     saveSettings: async (s) => { settings = { ...s }; },
     setNativeTheme: async () => null,
@@ -1195,6 +1214,7 @@ function createMockBackend() {
         address: "192.0.2.10", port: 50000 + i, remote: i % 2 ? "2001:db8::1" : "198.51.100.7", remotePort: 443 })),
       ports: await mock.processPorts([pid]),
     }),
+    relaunchAsAdmin: async () => { window.llElevation("elFailed", "Not available in the browser preview."); },
     processCommands: async (pids) => pids.map((pid) => {
       const name = procs.find((p) => p.pid === pid)?.name;
       return !name || name === "kernel_task" ? "" : `/Applications/${name}.app/Contents/MacOS/${name} ` +
