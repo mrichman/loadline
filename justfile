@@ -106,7 +106,7 @@ bundle:
 # macOS: build the app bundle and open it
 [macos]
 open: bundle
-    open "dist/Loadline.app"
+    @open "dist/Loadline.app" || (echo "If Loadline is running as administrator, quit it first (Cmd-Q in its window)." >&2; exit 1)
 
 # macOS: zip the app bundle for sharing (dist/Loadline-macOS.zip)
 [macos]

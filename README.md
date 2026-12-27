@@ -284,7 +284,8 @@ start Loadline with `loadline --admin`.
 - The system asks for the password in its own dialog (Authorization Services on
   macOS, UAC on Windows, polkit's `pkexec` on Linux); Loadline never sees it.
 - Loadline then restarts, and shows _Administrator_ at the top. Quit and reopen
-  it to go back.
+  it to go back. On macOS, opening it again without quitting first fails with
+  error -600, as the system can't switch to a copy that runs as root.
 - On macOS and Linux it runs as root, but uses your settings, and reads and
   writes that file with your rights. The web view keeps its data in root's home
   folder, so nothing of root's ends up in yours.
