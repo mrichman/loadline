@@ -92,7 +92,10 @@ macro api*(p: untyped): untyped =
 macro jsEvent*(p: untyped): untyped =
   ## Turns a body-less proc into a call to `window.<name>(...)` in the page.
   expectKind p, nnkProcDef
-  if p.body.kind != nnkEmpty:
+  # Nimony applies pragma macros only to procs with a body, so `= discard` is
+  # allowed as one.
+  let body = if p.body.kind == nnkStmtList and p.body.len > 0: p.body[0] else: p.body
+  if body.kind notin {nnkEmpty, nnkDiscardStmt}:
     error("a {.jsEvent.} proc has no body: the page implements it", p)
   let name = baseName(p.name)
   eventProcs.add name

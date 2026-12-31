@@ -3,137 +3,150 @@
 ## C types are imported by name from the system headers, so the C compiler
 ## checks every field access against the real struct layout.
 
-import std/[options, posix, strutils, times]
-import ../[procname, types]
+when defined(nimony):
+  {.feature: "v2".}
+
+import std/[options, strutils, times]
+import ../[compat, procname, types]
 import macos_gpu, macos_cpu, macos_disk
 
-{.emit: """/*INCLUDESECTION*/
-#include <sys/types.h>
-#include <sys/socket.h>
-#include <sys/sysctl.h>
-#include <sys/mount.h>
-#include <net/if.h>
-#include <net/if_types.h>
-#include <net/if_mib.h>
-#include <net/route.h>
-#include <mach/mach.h>
-#include <mach/mach_time.h>
-#include <libproc.h>
-""".}
+const
+  machHeader = "<mach/mach.h>"
+  timeHeader = "<mach/mach_time.h>"
+  mountHeader = "<sys/mount.h>"
+  sysctlHeader = "<sys/sysctl.h>"
+  socketHeader = "<sys/socket.h>"
+  ifHeader = "<net/if.h>"
+  ifMibHeader = "<net/if_mib.h>"
+  libprocHeader = "<libproc.h>"
 
 type
+  UtsnameC {.importc: "struct utsname", header: "<sys/utsname.h>".} = object
+    sysname, release, machine: array[256, char]
+
+  TimevalC {.importc: "struct timeval", header: "<sys/time.h>".} = object
+    tv_sec: clong
+    tv_usec: cint
+
   MachPort = cuint
   KernReturn = cint
 
-  VmStats64 {.importc: "vm_statistics64_data_t", nodecl.} = object
+  VmStats64 {.importc: "vm_statistics64_data_t", header: machHeader.} = object
     free_count, active_count, inactive_count, wire_count: uint32
     internal_page_count, purgeable_count, compressor_page_count: uint32
 
-  XswUsage {.importc: "struct xsw_usage", nodecl.} = object
+  XswUsage {.importc: "struct xsw_usage", header: sysctlHeader.} = object
     xsu_total, xsu_avail, xsu_used: uint64
 
-  StatfsC {.importc: "struct statfs", nodecl.} = object
+  StatfsC {.importc: "struct statfs", header: mountHeader.} = object
     f_bsize: uint32
     f_blocks, f_bfree, f_bavail: uint64
     f_flags: uint32
     f_fstypename: array[16, char]
     f_mntonname: array[1024, char]
 
-  IfData64 {.importc: "struct if_data64", nodecl.} = object
+  IfData64 {.importc: "struct if_data64", header: "<net/if_var.h>".} = object
     ifi_type: uint8
     ifi_ibytes, ifi_obytes: uint64
 
-  IfMsghdr2 {.importc: "struct if_msghdr2", nodecl.} = object
+  IfMsghdr2 {.importc: "struct if_msghdr2", header: ifHeader.} = object
     ifm_msglen: cushort
     ifm_type: uint8
     ifm_index: cushort
     ifm_data: IfData64
 
-  IfMibData {.importc: "struct ifmibdata", nodecl.} = object
+  IfMibData {.importc: "struct ifmibdata", header: ifMibHeader.} = object
     ifmd_data: IfData64
 
-  ProcTaskInfo {.importc: "struct proc_taskinfo", nodecl.} = object
+  ProcTaskInfo {.importc: "struct proc_taskinfo", header: libprocHeader.} = object
     pti_resident_size, pti_total_user, pti_total_system: uint64
-  ProcBsdInfo {.importc: "struct proc_bsdinfo", nodecl.} = object
+  ProcBsdInfo {.importc: "struct proc_bsdinfo", header: libprocHeader.} = object
     pbi_ppid: uint32
-  ProcTaskAllInfo {.importc: "struct proc_taskallinfo", nodecl.} = object
+  ProcTaskAllInfo {.importc: "struct proc_taskallinfo", header: libprocHeader.} = object
     pbsd: ProcBsdInfo
     ptinfo: ProcTaskInfo
-  RusageV2 {.importc: "struct rusage_info_v2", nodecl.} = object
+  RusageV2 {.importc: "struct rusage_info_v2", header: libprocHeader.} = object
     ri_diskio_bytesread, ri_diskio_byteswritten, ri_phys_footprint: uint64
 
-  MachTimebase {.importc: "mach_timebase_info_data_t", nodecl.} = object
+  MachTimebase {.importc: "mach_timebase_info_data_t", header: timeHeader.} = object
     numer, denom: uint32
 
 var
-  machTaskSelf {.importc: "mach_task_self_", nodecl.}: MachPort
-  vm_kernel_page_size {.importc, nodecl.}: uint
-  HOST_VM_INFO64 {.importc, nodecl.}: cint
-  HOST_VM_INFO64_COUNT {.importc, nodecl.}: cuint
-  PROCESSOR_CPU_LOAD_INFO {.importc, nodecl.}: cint
-  CPU_STATE_MAX {.importc, nodecl.}: cint
-  CPU_STATE_IDLE {.importc, nodecl.}: cint
-  CPU_STATE_USER {.importc, nodecl.}: cint
-  CPU_STATE_SYSTEM {.importc, nodecl.}: cint
-  CPU_STATE_NICE {.importc, nodecl.}: cint
-  MNT_LOCAL {.importc, nodecl.}: uint32
-  MNT_DONTBROWSE {.importc, nodecl.}: uint32
-  MNT_NOWAIT {.importc, nodecl.}: cint
-  CTL_NET {.importc, nodecl.}: cint
-  PF_ROUTE {.importc, nodecl.}: cint
-  NET_RT_IFLIST2 {.importc, nodecl.}: cint
-  PF_LINK {.importc, nodecl.}: cint
-  NETLINK_GENERIC {.importc, nodecl.}: cint
-  IFMIB_IFDATA {.importc, nodecl.}: cint
-  IFDATA_GENERAL {.importc, nodecl.}: cint
-  RTM_IFINFO2 {.importc, nodecl.}: uint8
-  IFT_ETHER {.importc, nodecl.}: uint8
-  PROC_PIDTASKALLINFO {.importc, nodecl.}: cint
-  RUSAGE_INFO_V2 {.importc, nodecl.}: cint
+  machTaskSelf {.importc: "mach_task_self_", header: machHeader.}: MachPort
+  vm_kernel_page_size {.importc, header: machHeader.}: uint
+  HOST_VM_INFO64 {.importc, header: machHeader.}: cint
+  HOST_VM_INFO64_COUNT {.importc, header: machHeader.}: cuint
+  PROCESSOR_CPU_LOAD_INFO {.importc, header: machHeader.}: cint
+  CPU_STATE_MAX {.importc, header: machHeader.}: cint
+  CPU_STATE_IDLE {.importc, header: machHeader.}: cint
+  CPU_STATE_USER {.importc, header: machHeader.}: cint
+  CPU_STATE_SYSTEM {.importc, header: machHeader.}: cint
+  CPU_STATE_NICE {.importc, header: machHeader.}: cint
+  MNT_LOCAL {.importc, header: mountHeader.}: uint32
+  MNT_DONTBROWSE {.importc, header: mountHeader.}: uint32
+  MNT_NOWAIT {.importc, header: mountHeader.}: cint
+  CTL_NET {.importc, header: sysctlHeader.}: cint
+  PF_ROUTE {.importc, header: socketHeader.}: cint
+  NET_RT_IFLIST2 {.importc, header: socketHeader.}: cint
+  PF_LINK {.importc, header: socketHeader.}: cint
+  NETLINK_GENERIC {.importc, header: ifMibHeader.}: cint
+  IFMIB_IFDATA {.importc, header: ifMibHeader.}: cint
+  IFDATA_GENERAL {.importc, header: ifMibHeader.}: cint
+  RTM_IFINFO2 {.importc, header: "<net/route.h>".}: uint8
+  IFT_ETHER {.importc, header: "<net/if_types.h>".}: uint8
+  PROC_PIDTASKALLINFO {.importc, header: libprocHeader.}: cint
+  RUSAGE_INFO_V2 {.importc, header: libprocHeader.}: cint
 
-proc mach_host_self(): MachPort {.importc, nodecl.}
+proc uname(info: ptr UtsnameC): cint {.importc, header: "<sys/utsname.h>".}
+proc mach_host_self(): MachPort {.importc, header: machHeader.}
 proc host_processor_info(host: MachPort; flavor: cint; outCount: ptr cuint;
-                         info: ptr ptr cint; infoCnt: ptr cuint): KernReturn {.importc, nodecl.}
+                         info: ptr ptr cint; infoCnt: ptr cuint): KernReturn {.importc, header: machHeader.}
 proc host_statistics64(host: MachPort; flavor: cint; info: pointer;
-                       count: ptr cuint): KernReturn {.importc, nodecl.}
-proc vm_deallocate(task: MachPort; address, size: uint): KernReturn {.importc, nodecl.}
-proc mach_timebase_info(info: ptr MachTimebase): KernReturn {.importc, nodecl.}
+                       count: ptr cuint): KernReturn {.importc, header: machHeader.}
+proc vm_deallocate(task: MachPort; address, size: uint): KernReturn {.importc, header: machHeader.}
+proc mach_timebase_info(info: ptr MachTimebase): KernReturn {.importc, header: timeHeader.}
 proc sysctlbyname(name: cstring; oldp: pointer; oldlenp: ptr csize_t;
-                  newp: pointer; newlen: csize_t): cint {.importc, nodecl.}
+                  newp: pointer; newlen: csize_t): cint {.importc, header: sysctlHeader.}
 proc sysctl(name: ptr cint; namelen: cuint; oldp: pointer; oldlenp: ptr csize_t;
-            newp: pointer; newlen: csize_t): cint {.importc, nodecl.}
-proc getmntinfo(mntbufp: ptr ptr StatfsC; flags: cint): cint {.importc, nodecl.}
+            newp: pointer; newlen: csize_t): cint {.importc, header: sysctlHeader.}
+proc getmntinfo(mntbufp: ptr ptr StatfsC; flags: cint): cint {.importc, header: mountHeader.}
 proc getloadavg(loadavg: ptr cdouble; nelem: cint): cint {.importc, header: "<stdlib.h>".}
-proc proc_listallpids(buffer: pointer; buffersize: cint): cint {.importc, nodecl.}
+proc proc_listallpids(buffer: pointer; buffersize: cint): cint {.importc, header: libprocHeader.}
 proc proc_pidinfo(pid, flavor: cint; arg: uint64; buffer: pointer;
-                  buffersize: cint): cint {.importc, nodecl.}
-proc proc_pid_rusage(pid, flavor: cint; buffer: ptr pointer): cint {.importc, nodecl.}
+                  buffersize: cint): cint {.importc, header: libprocHeader.}
+proc proc_pid_rusage(pid, flavor: cint; buffer: ptr pointer): cint {.importc, header: libprocHeader.}
 
 let host = mach_host_self()   # cached: every call allocates a send right
 
-var timebase: MachTimebase
+var timebase = default(MachTimebase)
 discard mach_timebase_info(addr timebase)
 
 proc sysctlStr(name: string): string =
-  var size: csize_t
-  if sysctlbyname(name, nil, addr size, nil, 0) != 0 or size == 0: return ""
-  result = newString(size.int)
-  if sysctlbyname(name, addr result[0], addr size, nil, 0) != 0: return ""
-  result.setLen(result.cstring.len)
+  var
+    name = name
+    size: csize_t = 0
+  if sysctlbyname(name.toCString, nil, addr size, nil, 0) != 0 or size == 0: return ""
+  var buf = newSeq[char](size.int + 1)   # one more, so it always ends in a zero
+  if sysctlbyname(name.toCString, addr buf[0], addr size, nil, 0) != 0: return ""
+  textAt(addr buf[0])
 
 proc sysctlVal[T](name: string; fallback: T): T =
-  var size = csize_t(sizeof(T))
-  if sysctlbyname(name, addr result, addr size, nil, 0) != 0: result = fallback
+  result = fallback
+  var
+    name = name
+    size = csize_t(sizeof(T))
+  if sysctlbyname(name.toCString, addr result, addr size, nil, 0) != 0: result = fallback
 
-proc toStr(a: openArray[char]): string = $cast[cstring](unsafeAddr a[0])
+proc toStr(a: openArray[char]): string = textAt(unsafeAddr a[0])
 
 proc staticInfo*(): StaticInfo =
-  var u: Utsname
-  discard uname(u)
+  result = StaticInfo()
+  var u = default(UtsnameC)
+  discard uname(addr u)
   result.hostname = sysctlStr("kern.hostname")
   result.osName = "macOS " & sysctlStr("kern.osproductversion")
-  result.kernel = $cast[cstring](addr u.sysname[0]) & " " & $cast[cstring](addr u.release[0])
-  result.arch = $cast[cstring](addr u.machine[0])
+  result.kernel = textAt(addr u.sysname[0]) & " " & textAt(addr u.release[0])
+  result.arch = textAt(addr u.machine[0])
   result.cpuModel = sysctlStr("machdep.cpu.brand_string")
   result.logicalCores = sysctlVal[cint]("hw.logicalcpu", 1).int
   result.physicalCores = sysctlVal[cint]("hw.physicalcpu", 1).int
@@ -142,8 +155,8 @@ proc staticInfo*(): StaticInfo =
 
 proc readCpu(r: var Reading) =
   var
-    cpuCount, infoCount: cuint
-    info: ptr cint
+    cpuCount, infoCount: cuint = 0
+    info: ptr cint = nil
   if host_processor_info(host, PROCESSOR_CPU_LOAD_INFO, addr cpuCount,
                          addr info, addr infoCount) != 0:
     return
@@ -163,7 +176,7 @@ proc readCpu(r: var Reading) =
 proc readMem(r: var Reading) =
   r.mem.total = sysctlVal[uint64]("hw.memsize", 0)
   var
-    vm: VmStats64
+    vm = default(VmStats64)
     count = HOST_VM_INFO64_COUNT
   if host_statistics64(host, HOST_VM_INFO64, addr vm, addr count) == 0:
     # Same definition as Activity Monitor's "Memory Used":
@@ -187,7 +200,7 @@ proc readMem(r: var Reading) =
   r.mem.swapUsed = swap.xsu_used
 
 proc readDisks(r: var Reading) =
-  var mounts: ptr StatfsC
+  var mounts: ptr StatfsC = nil
   let n = getmntinfo(addr mounts, MNT_NOWAIT)
   let arr = cast[ptr UncheckedArray[StatfsC]](mounts)
   for i in 0 ..< n.int:
@@ -205,7 +218,7 @@ proc readNet(r: var Reading) =
   # NET_RT_IFLIST2 lists the interfaces, but recent macOS wraps its byte counts
   # at 4 GiB (as getifaddrs always did), so those come from the interface MIB.
   var mib = [CTL_NET, PF_ROUTE, 0, 0, NET_RT_IFLIST2, 0]
-  var size: csize_t
+  var size: csize_t = 0
   if sysctl(addr mib[0], 6, nil, addr size, nil, 0) != 0: return
   var buf = newSeq[byte](size.int)
   if sysctl(addr mib[0], 6, addr buf[0], addr size, nil, 0) != 0: return
@@ -216,7 +229,7 @@ proc readNet(r: var Reading) =
     # Physical Ethernet/Wi-Fi only, so VPN tunnels and bridges don't count twice.
     if msg.ifm_type == RTM_IFINFO2 and msg.ifm_data.ifi_type == IFT_ETHER:
       var mib = [CTL_NET, PF_LINK, NETLINK_GENERIC, IFMIB_IFDATA, msg.ifm_index.cint, IFDATA_GENERAL]
-      var data: IfMibData
+      var data = default(IfMibData)
       var len = csize_t(sizeof(data))
       if sysctl(addr mib[0], 6, addr data, addr len, nil, 0) == 0:
         r.net.rxBytes += data.ifmd_data.ifi_ibytes
@@ -225,7 +238,7 @@ proc readNet(r: var Reading) =
 
 proc readProcs(r: var Reading) =
   var pids = newSeq[cint](4096)
-  var n: int
+  var n = 0
   while true:
     n = proc_listallpids(addr pids[0], cint(pids.len * sizeof(cint))).int
     if n < pids.len: break
@@ -235,7 +248,7 @@ proc readProcs(r: var Reading) =
   for i in 0 ..< max(n, 0):
     let pid = pids[i]
     if pid == 0: continue
-    var all: ProcTaskAllInfo
+    var all = default(ProcTaskAllInfo)
     # Fails with EPERM for other users' processes unless running as root.
     if proc_pidinfo(pid, PROC_PIDTASKALLINFO, 0, addr all, sizeof(ProcTaskAllInfo).cint) <= 0:
       continue
@@ -246,7 +259,7 @@ proc readProcs(r: var Reading) =
       pid: pid.int, ppid: all.pbsd.pbi_ppid.int, name: name,
       cpuSeconds: (ti.pti_total_user + ti.pti_total_system).float * nsPerTick / 1e9,
       rssBytes: ti.pti_resident_size)
-    var ru: RusageV2
+    var ru = default(RusageV2)
     if proc_pid_rusage(pid, RUSAGE_INFO_V2, cast[ptr pointer](addr ru)) == 0:
       p.ioKnown = true
       p.readBytes = ru.ri_diskio_bytesread
@@ -255,6 +268,7 @@ proc readProcs(r: var Reading) =
     r.procs.add p
 
 proc reading*(): Reading =
+  result = Reading()
   readCpu(result)
   result.cpuFreqMHz = cpuFreqs()
   result.cpuTempC = cpuTemp()
@@ -264,8 +278,8 @@ proc reading*(): Reading =
   readNet(result)
   result.gpus = readGpus()
   readProcs(result)
-  let boot = sysctlVal[Timeval]("kern.boottime", Timeval())
+  let boot = sysctlVal[TimevalC]("kern.boottime", TimevalC())
   result.uptimeSec = epochTime() - (boot.tv_sec.float + boot.tv_usec.float / 1e6)
-  var load: array[3, cdouble]
+  var load = default(array[3, cdouble])
   if getloadavg(addr load[0], 3) == 3:
     result.loadAvg = @[load[0].float, load[1], load[2]]

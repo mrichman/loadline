@@ -9,6 +9,9 @@
 ## passed to `onCommand`; the UI keeps the check marks (theme, refresh
 ## interval, paused) current through `updateMenu`.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import webview, native/commands
 export MenuCommand, AboutInfo
 

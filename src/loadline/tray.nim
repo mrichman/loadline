@@ -2,6 +2,9 @@
 ## (Linux) with the chosen readings and a summary of the latest sample. While it is
 ## on, closing the window hides it and the app keeps running from the icon.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import webview, traytext, panel, native/commands
 
 when defined(macosx): import native/tray_macos as native

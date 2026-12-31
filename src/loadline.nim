@@ -18,32 +18,43 @@
 ## The same sampler also feeds two windowless front ends: `--tui`, a terminal
 ## dashboard (`loadline/tui.nim`), and `--serve`, Prometheus metrics over HTTP
 ## (`loadline/serve.nim`).
+##
+## Nimony, the compiler for Nim 3, builds it too, on macOS only and without
+## `--api-types`: `just nimony`.
 
-import std/[os, parseopt, strutils, typedthreads]
-import loadline/[appinfo, bridge, webview, sysinfo, sampling, nativetheme, menu, tray,
-                traytext, panel, netinfo, winres, tui, serve, procactions, cmdline, ports, procdetails,
+when defined(nimony):
+  {.feature: "v2".}
+  import std/[compilation, dirs, paths, syncio]
+  import loadline/[nimony_bridge, nimony_threads]
+  import loadline/platform/nimony_posix except close
+  {.pragma: mayRaise, raises.}
+  const appType = "console"
+else:
+  import std/typedthreads
+  import loadline/[bridge, winres]
+  {.pragma: mayRaise.}
+
+import std/[os, parseopt, strutils]
+import loadline/[appinfo, compat, webview, sysinfo, sampling, nativetheme, menu, tray,
+                traytext, panel, netinfo, tui, serve, procactions, cmdline, ports, procdetails,
                 elevate]
 
 const
-  # "/" join instead of std/os `/`, which would use the target's separator
-  # when cross-compiling (see webview.nim).
-  srcDir = currentSourcePath().replace('\\', '/').rsplit('/', 1)[0]
-  uiDir = srcDir & "/ui"
-  iconPng = staticRead(srcDir & "/../assets/icon.png")
+  # Paths from the folder of this file, with "/" on every OS.
+  iconPng = staticRead("../assets/icon.png")
   # The UI is inlined into one HTML document at compile time: no files to
   # ship next to the binary and no local web server. index.html links its
   # CSS/JS normally, so it also opens in a browser (with mock data) for UI work.
-  indexHtml = staticRead(uiDir & "/index.html")
+  indexHtml = staticRead("ui/index.html")
     .replace("""<link rel="stylesheet" href="styles.css">""",
-             "<style>\n" & staticRead(uiDir & "/styles.css") & "</style>")
+             "<style>\n" & staticRead("ui/styles.css") & "</style>")
     .replace("""<script src="charts.js"></script>""",
-             "<script>\n" & staticRead(uiDir & "/charts.js") & "</script>")
+             "<script>\n" & staticRead("ui/charts.js") & "</script>")
     .replace("""<script src="app.js"></script>""",
-             "<script>\n" & staticRead(uiDir & "/app.js") & "</script>")
+             "<script>\n" & staticRead("ui/app.js") & "</script>")
 
-static:
-  doAssert "href=\"styles.css\"" notin indexHtml, "UI inlining failed"
-  doAssert "src=\"app.js\"" notin indexHtml, "UI inlining failed"
+when "href=\"styles.css\"" in indexHtml or "src=\"app.js\"" in indexHtml:
+  {.error: "UI inlining failed".}
 
 const platformName =
   when defined(macosx): "macos"
@@ -116,18 +127,29 @@ proc loadSettings(): Settings {.api.} =
   result = defaultSettings
   try:
     # Onto the defaults, so settings newer than the file keep theirs.
-    var saved: JsonNode
-    withSettingsRights: saved = parseFile(settingsPath())
-    result.fromJson(saved,
-                    Joptions(allowExtraKeys: true, allowMissingKeys: true))
+    when defined(nimony):
+      var text = ""
+      withSettingsRights: text = readFile(settingsPath())
+      var saved = parseJson(text)
+      readOnto(saved.root, result)
+    else:
+      var saved: JsonNode
+      withSettingsRights: saved = parseFile(settingsPath())
+      result.fromJson(saved, Joptions(allowExtraKeys: true, allowMissingKeys: true))
     if result.interval <= 0: result.interval = defaultSettings.interval
   except CatchableError:
     result = defaultSettings   # first run or unreadable file
 
-proc saveSettings(settings: Settings) {.api.} =
+proc writeSettings(settings: Settings) {.mayRaise.} =
   withSettingsRights:
-    createDir(settingsPath().parentDir)
-    writeFile(settingsPath(), settings.toJs.pretty)
+    createDir(when defined(nimony): path(settingsPath().parentDir) else: settingsPath().parentDir)
+    writeFile(settingsPath(), when defined(nimony): settings.toJs else: settings.toJs.pretty)
+
+proc saveSettings(settings: Settings) {.api.} =
+  when defined(nimony):
+    try: writeSettings(settings)
+    except CatchableError as e: stderr.writeLine "can't save the settings: " & errorText(e)
+  else: writeSettings(settings)
 
 proc setNativeTheme(mode: ThemeMode; dark: bool) {.api.} =
   applyNativeTheme(view.nativeWindow, mode, dark)
@@ -175,7 +197,7 @@ proc processDetails(pid: int; name: string): ProcessDetails {.api.} =
   ## For the details panel. `name` must still match the PID.
   readDetails(pid, name)
 
-proc askForAdmin() {.gcsafe.}
+proc askForAdmin()
 
 proc relaunchAsAdmin() {.api.} =
   ## Asks for administrator rights; `llElevation` reports how that went.
@@ -183,16 +205,17 @@ proc relaunchAsAdmin() {.api.} =
 
 # ---------------------------------------------------------------- Nim → page
 
-proc llOnSample(snapshot: Snapshot) {.jsEvent.}
+proc llOnSample(snapshot: Snapshot) {.jsEvent.} = discard
   ## A new sample, pushed by the sampler thread.
 
-proc llCommand(command: string) {.jsEvent.}
+proc llCommand(command: string) {.jsEvent.} = discard
   ## A native menu command: "settings", "pause", "theme:dark", ...
 
-proc llElevation(outcome: Elevation; message: string) {.jsEvent.}
+proc llElevation(outcome: Elevation; message: string) {.jsEvent.} = discard
   ## How `relaunchAsAdmin` went. This copy exits right after "elStarted".
 
-const apiTypes = apiTypeScript()
+when not defined(nimony):
+  const apiTypes = apiTypeScript()
 
 proc onSnapshot(snap: sink Snapshot) =
   ## Runs on the UI thread (the sampler dispatches it there).
@@ -219,29 +242,27 @@ proc onSnapshot(snap: sink Snapshot) =
   llOnSample(snap)
 
 # The password dialog can stay open for minutes, so a thread waits for it.
-type ElevationResult = tuple[outcome: Elevation, message: string]
+type
+  ElevationResult = tuple[outcome: Elevation, message: string]
+  ElevationRequest = tuple[view: Webview, window: pointer]
 var
   elevating: bool
-  elevationThread: Thread[tuple[view: Webview, window: pointer]]
+  elevationThread: Thread[ElevationRequest]
 
 proc onElevation(w: Webview; arg: pointer) {.cdecl.} =
-  let p = cast[ptr ElevationResult](arg)
-  let r = move(p[])
-  deallocShared(p)
+  let r = fromShared(cast[ptr ElevationResult](arg))
   joinThread(elevationThread)
   elevating = false
   llElevation(r.outcome, r.message)
   if r.outcome == elStarted: view.terminate()   # the new copy is waiting for that
 
+proc waitForPassword(arg: ElevationRequest) {.nimcall, gcsafe.} =
+  arg.view.dispatch(onElevation, toShared(startAsAdmin(arg.window)))
+
 proc askForAdmin() =
-  {.cast(gcsafe).}:   # UI thread only
-    if elevating or not canElevate(): return
-    elevating = true
-    createThread(elevationThread, proc (arg: tuple[view: Webview, window: pointer]) {.thread.} =
-      let p = createShared(ElevationResult)
-      p[] = startAsAdmin(arg.window)
-      arg.view.dispatch(onElevation, p),
-      (view, view.nativeWindow))
+  if elevating or not canElevate(): return
+  elevating = true
+  createThread(elevationThread, waitForPassword, (view: view, window: view.nativeWindow))
 
 proc onMenuCommand(cmd: MenuCommand) =
   ## Menu clicks arrive on the UI thread, so the page can be called directly.
@@ -264,10 +285,12 @@ proc onMenuCommand(cmd: MenuCommand) =
 
 proc dump() =
   ## Headless mode for scripts, CI and debugging without a display.
-  var s: Sampler
+  var s = Sampler()
   discard s.sample()
   sleep 1000
-  echo pretty(%*{"system": readSystemInfo().toJs, "sample": s.sample(topN = 10).toJs})
+  let sample = s.sample(topN = 10)
+  when defined(nimony): echo "{\"system\":", readSystemInfo().toJs, ",\"sample\":", sample.toJs, "}"
+  else: echo pretty(%*{"system": readSystemInfo().toJs, "sample": sample.toJs})
 
 proc runApp(debug: bool) =
   view = newWebview(debug)
@@ -278,7 +301,7 @@ proc runApp(debug: bool) =
   let settings = loadSettings()
   # Saved settings go in before the page loads, so the first paint already
   # has the right theme.
-  view.addInitScript("window.__LL_PLATFORM__ = " & $(%platformName) & ";" &
+  view.addInitScript("window.__LL_PLATFORM__ = " & $platformName.toJs & ";" &
                      "window.__LL_SETTINGS__ = " & $settings.toJs & ";")
   bindApi(view)
   installMenu(view, AboutInfo(
@@ -353,7 +376,7 @@ when isMainModule:
       mode = "serve"
       serveAt = val
     of "interval":
-      interval = (try: parseInt(val) except ValueError: -1)
+      interval = (try: parseInt(val) except CatchableError: -1)
       if interval notin 100 .. 3_600_000:
         useParentConsole()
         stderr.writeLine "--interval wants milliseconds between 100 and 3600000"
@@ -361,11 +384,11 @@ when isMainModule:
     of "debug": debug = true
     of "admin": admin = true
     # The next two are for the copy that `startAsAdmin` starts.
-    of "after": waitForExit(try: parseInt(val) except ValueError: 0)
-    of "user": settingsUid = (try: parseInt(val) except ValueError: -1)
+    of "after": waitForExit(try: parseInt(val) except CatchableError: 0)
+    of "user": settingsUid = (try: parseInt(val) except CatchableError: -1)
     else:
       useParentConsole()
-      stderr.writeLine "unknown option: ", key, " (try --help)"
+      stderr.writeLine "unknown option: " & key & " (try --help)"
       quit 1
   if mode.len > 0: useParentConsole()
   useSettingsOf(settingsUid)
@@ -373,12 +396,16 @@ when isMainModule:
     let (outcome, message) = startAsAdmin()
     if outcome == elFailed:
       useParentConsole()
-      stderr.writeLine "--admin: ", message
+      stderr.writeLine "--admin: " & message
     quit(if outcome == elStarted: 0 else: 1)
   case mode
   of "": runApp(debug)
   of "dump": dump()
-  of "api-types": stdout.write apiTypes
+  of "api-types":
+    when defined(nimony):
+      stderr.writeLine "--api-types needs a build with Nim 2"
+      quit 1
+    else: stdout.write apiTypes
   of "version", "v": echo AppName, " ", AppVersion
   of "help", "h": stdout.write usage
   of "tui":
@@ -393,6 +420,6 @@ when isMainModule:
   of "serve":
     try:
       serve(serveAt, if interval > 0: interval else: 5000, AppVersion)
-    except ValueError, OSError:
-      stderr.writeLine "--serve: ", getCurrentExceptionMsg()
+    except CatchableError as e:
+      stderr.writeLine "--serve: " & errorText(e)
       quit 1

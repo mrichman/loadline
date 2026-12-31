@@ -2,7 +2,11 @@
 ## they listen on and UDP ports they receive on) and their connections. Read
 ## only when the page asks for them.
 
-import std/[nativesockets, net, strutils]
+when defined(nimony):
+  {.feature: "v2".}
+
+when defined(nimony): import compat, platform/nimony_posix
+else: import std/[nativesockets, net, strutils]
 
 type OpenPort* = object
   pid*: int
@@ -25,43 +29,55 @@ type
 
 proc shownAddress*(address: openArray[uint8]): string =
   ## From the 4 or 16 bytes of an IP address, in network order.
-  var ip: IpAddress
-  if address.len == 4:
-    ip = IpAddress(family: IpAddressFamily.IPv4)
-    for i, b in address: ip.address_v4[i] = b
-    if ip == IPv4_any(): return ""
-    if ip == IPv4_loopback(): return "localhost"
+  when defined(nimony):
+    var address = @address
+    var any = true
+    for b in address: any = any and b == 0
+    if any: return ""
+    var text {.noinit.}: array[64, char]
+    let family = if address.len == 4: AF_INET else: AF_INET6
+    if inet_ntop(family, addr address[0], cast[cstring](addr text[0]), sizeof(text).int32) == nil: return ""
+    result = textAt(addr text[0])
+    if result == "127.0.0.1" or result == "::1": result = "localhost"
   else:
-    ip = IpAddress(family: IpAddressFamily.IPv6)
-    for i, b in address: ip.address_v6[i] = b
-    if ip == IPv6_any(): return ""
-    if ip == IPv6_loopback(): return "localhost"
-  $ip
+    var ip: IpAddress
+    if address.len == 4:
+      ip = IpAddress(family: IpAddressFamily.IPv4)
+      for i, b in address: ip.address_v4[i] = b
+      if ip == IPv4_any(): return ""
+      if ip == IPv4_loopback(): return "localhost"
+    else:
+      ip = IpAddress(family: IpAddressFamily.IPv6)
+      for i, b in address: ip.address_v6[i] = b
+      if ip == IPv6_any(): return ""
+      if ip == IPv6_loopback(): return "localhost"
+    $ip
 
-proc parseSocket*(line, protocol: string): tuple[inode: string, socket: ProcSocket] =
-  ## A line of Linux's /proc/net/{tcp,udp}{,6}; the inode is "" if it has none.
-  const states = [ssNone, ssConnected, ssConnecting, ssAccepting, ssClosing, ssClosing, ssClosing,
-                  ssClosed, ssClosing, ssClosing, ssListening, ssClosing, ssAccepting]
-  proc parseEnd(s: string): tuple[address: string, port: int] =
-    let colon = s.find(':')
-    if colon notin [8, 32]: raise newException(ValueError, "not an address")
-    # 32-bit words of the address, each printed as a number of this machine.
-    var address = newSeq[uint8](colon div 2)
-    for i in 0 ..< colon div 8:
-      var word = fromHex[uint32](s[i * 8 ..< i * 8 + 8])
-      copyMem(addr address[i * 4], addr word, 4)
-    (shownAddress(address), fromHex[uint16](s[colon + 1 .. ^1]).int)
-  let f = line.splitWhitespace
-  if f.len < 10: return
-  try:
-    let
-      local = parseEnd(f[1])
-      remote = parseEnd(f[2])
-      state = fromHex[uint8](f[3]).int
-    result = (f[9], ProcSocket(protocol: protocol, address: local.address, port: local.port,
-                           remote: remote.address, remotePort: remote.port))
-    if protocol == "TCP" and state <= states.high: result.socket.state = states[state]
-  except ValueError: result = ("", ProcSocket())   # the header
+when not defined(nimony):   # for Linux, which isn't ported
+  proc parseSocket*(line, protocol: string): tuple[inode: string, socket: ProcSocket] =
+    ## A line of Linux's /proc/net/{tcp,udp}{,6}; the inode is "" if it has none.
+    const states = [ssNone, ssConnected, ssConnecting, ssAccepting, ssClosing, ssClosing, ssClosing,
+                    ssClosed, ssClosing, ssClosing, ssListening, ssClosing, ssAccepting]
+    proc parseEnd(s: string): tuple[address: string, port: int] =
+      let colon = s.find(':')
+      if colon notin [8, 32]: raise newException(ValueError, "not an address")
+      # 32-bit words of the address, each printed as a number of this machine.
+      var address = newSeq[uint8](colon div 2)
+      for i in 0 ..< colon div 8:
+        var word = fromHex[uint32](s[i * 8 ..< i * 8 + 8])
+        copyMem(addr address[i * 4], addr word, 4)
+      (shownAddress(address), fromHex[uint16](s[colon + 1 .. ^1]).int)
+    let f = line.splitWhitespace
+    if f.len < 10: return
+    try:
+      let
+        local = parseEnd(f[1])
+        remote = parseEnd(f[2])
+        state = fromHex[uint8](f[3]).int
+      result = (f[9], ProcSocket(protocol: protocol, address: local.address, port: local.port,
+                             remote: remote.address, remotePort: remote.port))
+      if protocol == "TCP" and state <= states.high: result.socket.state = states[state]
+    except ValueError: result = ("", ProcSocket())   # the header
 
 when defined(macosx):
   type
@@ -108,22 +124,26 @@ when defined(macosx):
       fds.setLen fds.len * 2   # full, so there may be more
 
   proc readSockets(pids: openArray[int]): seq[ProcSocket] =
-    var fds: seq[FdInfo]
+    result = @[]
+    var fds: seq[FdInfo] = @[]
     for pid in pids:
       for i in 0 ..< fileDescriptors(pid, fds):
         if fds[i].kind != PROX_FDTYPE_SOCKET: continue
-        var s: SocketFdInfo
+        var s {.noinit.}: SocketFdInfo
         if proc_pidfdinfo(pid.cint, fds[i].fd, PROC_PIDFDSOCKETINFO, addr s,
                           sizeof(SocketFdInfo).cint) != sizeof(SocketFdInfo): continue
         let tcp = s.kind == SOCKINFO_TCP
         if not tcp and not (s.kind == SOCKINFO_IN and s.protocol == IPPROTO_UDP): continue
+        let state = s.tcpState.int
         let version6 = (s.versions and INI_IPV6) != 0
-        proc shown(a: Address): string =
+        proc shown(field: pointer): string {.closure.} =
+          var a {.noinit.}: Address
+          copyMem(addr a, field, sizeof(a))
           if version6: shownAddress(a) else: shownAddress(a.toOpenArray(12, 15))
         result.add ProcSocket(pid: pid, protocol: if tcp: "TCP" else: "UDP",
-          address: shown(s.local), port: ntohs(s.localPort.uint16).int,
-          remote: shown(s.remote), remotePort: ntohs(s.remotePort.uint16).int,
-          state: if tcp and s.tcpState in 0 .. states.high: states[s.tcpState] else: ssNone)
+          address: shown(addr s.local), port: ntohs(s.localPort.uint16).int,
+          remote: shown(addr s.remote), remotePort: ntohs(s.remotePort.uint16).int,
+          state: if tcp and state >= 0 and state < states.len: states[state] else: ssNone)
 
 elif defined(linux):
   import std/[os, tables]
@@ -219,6 +239,7 @@ elif defined(windows):
         result.add s
 
 proc openPorts*(pids: openArray[int]): seq[OpenPort] =
+  result = @[]
   for s in readSockets(pids):
     let open = if s.protocol == "TCP": s.state == ssListening else: s.remotePort == 0
     if not open or s.port == 0: continue
@@ -229,5 +250,6 @@ proc openPorts*(pids: openArray[int]): seq[OpenPort] =
 
 proc connections*(pid: int): seq[ProcSocket] =
   ## Its sockets that have another end.
+  result = @[]
   for s in readSockets([pid]):
     if s.remotePort != 0: result.add s

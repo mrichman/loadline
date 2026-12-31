@@ -2,8 +2,12 @@
 ## they can be long, and may hold secrets, so they aren't part of the samples
 ## that `--dump` and `--serve` give out.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/unicode
 when not defined(windows): import std/os
+when defined(nimony): import compat
 when defined(linux): import std/strutils
 
 proc validUtf8*(s: string): string =
@@ -31,8 +35,9 @@ when defined(macosx):
     ## From KERN_PROCARGS2: the number of arguments, the program's path, zeros
     ## up to the next word, then the arguments (and the environment, which is
     ## left out), each ending in a zero.
+    result = @[]
     if data.len < sizeof(cint): return
-    var count: cint
+    var count: cint = 0
     copyMem(addr count, unsafeAddr data[0], sizeof(cint))
     var i = sizeof(cint)
     while i < data.len and data[i] != '\0': inc i
@@ -47,11 +52,12 @@ when defined(macosx):
 
   proc commandLines*(pids: openArray[int]): seq[string] =
     ## One for each PID; "" if it is gone or belongs to another user.
-    var size: cint
+    result = @[]
+    var size: cint = 0
     var len = sizeof(size).csize_t
-    var name = [CTL_KERN, KERN_ARGMAX, 0.cint]
-    if sysctl(addr name[0], 2, addr size, addr len, nil, 0) != 0: size = 1 shl 20
-    var buffer = newSeq[char](size)
+    var name: array[3, cint] = [CTL_KERN, KERN_ARGMAX, 0.cint]
+    if sysctl(addr name[0], 2, addr size, addr len, nil, 0) != 0: size = cint(1 shl 20)
+    var buffer = newSeq[char](size.int)
     name[1] = KERN_PROCARGS2
     for pid in pids:
       name[2] = pid.cint

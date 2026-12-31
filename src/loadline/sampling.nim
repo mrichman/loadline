@@ -8,8 +8,13 @@
 ## which moves it out again. Nothing is shared or copied, so no locks are
 ## needed; the settings the UI changes are atomics.
 
-import std/[atomics, monotimes, os, times, typedthreads]
-import sysinfo, webview
+when defined(nimony):
+  {.feature: "v2".}
+
+import std/[monotimes, os, times]
+when defined(nimony): import nimony_threads
+else: import std/[atomics, typedthreads]
+import compat, sysinfo, webview
 
 type SnapshotHandler* = proc (snap: sink Snapshot) {.nimcall.}
   ## Runs on the UI thread for every snapshot.
@@ -23,15 +28,13 @@ var
   handler: SnapshotHandler   # read on the UI thread only
 
 proc deliver(w: Webview; arg: pointer) {.cdecl.} =
-  let p = cast[ptr Snapshot](arg)
-  var snap = move(p[])
-  deallocShared(p)
-  if handler != nil: handler(snap)
+  var snap = fromShared(cast[ptr Snapshot](arg))
+  if handler != nil: handler(move(snap))
 
-proc run(w: Webview) {.thread.} =
-  var s: Sampler
+proc sampleLoop(w: Webview) {.nimcall, gcsafe.} =
+  var s = Sampler()
   var wasPaused = true          # prime the counters before the first sample
-  var next, last: MonoTime
+  var next, last = MonoTime()
   while not stopping.load(moRelaxed):
     if paused.load(moRelaxed):
       wasPaused = true
@@ -54,9 +57,7 @@ proc run(w: Webview) {.thread.} =
     var snap = s.sample(topN = high(int))
     last = now
     next = now + initDuration(milliseconds = intervalMs.load(moRelaxed))
-    let p = createShared(Snapshot)
-    p[] = move(snap)
-    w.dispatch(deliver, p)
+    w.dispatch(deliver, toShared(move(snap)))
 
 proc configureSampler*(interval: int; isPaused: bool) =
   ## Safe to call at any time from the UI thread.
@@ -67,7 +68,7 @@ proc startSampler*(w: Webview; onSnapshot: SnapshotHandler; interval = 1000) =
   handler = onSnapshot
   configureSampler(interval, paused.load(moRelaxed))
   stopping.store(false)
-  createThread(worker, run, w)
+  createThread(worker, sampleLoop, w)
 
 proc stopSampler*() =
   ## Stops and joins the worker. Call before destroying the web view.

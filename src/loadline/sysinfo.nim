@@ -6,6 +6,10 @@
 ## `SystemInfo`); the bridge turns them into JSON and TypeScript types for the
 ## UI, so the field names here are the names the page sees.
 
+when defined(nimony):
+  {.feature: "v2".}
+  import compat
+
 import std/[algorithm, monotimes, options, sequtils, strutils, tables, times]
 import types
 export types, options
@@ -129,17 +133,18 @@ proc kindName(k: CoreKind): string =
   of ckUnknown: "Cores"
 
 proc mean(xs: openArray[float]): float =
+  result = 0.0
   for x in xs: result += x
   if xs.len > 0: result /= xs.len.float
 
 proc activeMean(mhz: openArray[float]): Option[float] =
   ## Mean of the cores that ran during the interval; none if none did.
   let active = mhz.filterIt(it > 0)
-  if active.len > 0: some(mean(active)) else: none(float)
+  if active.len > 0: some(mean(active)) else: none[float]()
 
 proc known[T: SomeNumber](x: T): Option[T] =
   ## Backends report "unknown" as a negative number (or 0 for sizes).
-  if x > T(0): some(x) else: none(T)
+  if x > T(0): some(x) else: none[T]()
 
 proc rate(cur, prev: uint64; secs: float): float =
   # Counters can reset (interface removed, sleep/wake); never report negative rates.
@@ -147,6 +152,7 @@ proc rate(cur, prev: uint64; secs: float): float =
 
 proc cpuSnapshot(s: Sampler; cur: Reading): CpuSnapshot =
   let n = cur.cpuCores.len
+  result = CpuSnapshot()
   result.cores = newSeq[float](n)
   for i, c in cur.cpuCores:
     result.cores[i] = if s.primed and i < s.prev.cpuCores.len: pct(c, s.prev.cpuCores[i]) else: 0.0
@@ -159,12 +165,12 @@ proc cpuSnapshot(s: Sampler; cur: Reading): CpuSnapshot =
   # Core groups ("clusters"): one per core kind on hybrid CPUs, in the order
   # the OS numbers them (Apple: E first; Intel: P first), else a single group.
   let kinds = if s.kinds.len == n: s.kinds else: newSeq[CoreKind](n)
-  var order: seq[CoreKind]
+  var order: seq[CoreKind] = @[]
   for k in kinds:
     if k notin order: order.add k
   for k in order:
     var g = CoreGroup(kind: $k, name: kindName(k))
-    var loads, mhz: seq[float]
+    var loads, mhz: seq[float] = @[]
     for i in 0 ..< n:
       if kinds[i] != k: continue
       g.cores.add i
@@ -173,6 +179,10 @@ proc cpuSnapshot(s: Sampler; cur: Reading): CpuSnapshot =
     g.load = mean(loads)
     g.freq = activeMean(mhz)
     result.groups.add g
+
+proc busiestFirst(a, b: ProcSnapshot): int =
+  result = cmp(b.cpu, a.cpu)
+  if result == 0: result = cmp(b.mem, a.mem)
 
 proc sample*(s: var Sampler; topN = 60): Snapshot =
   ## Takes a reading and returns a snapshot for the UI. The first call has no
@@ -184,6 +194,7 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
     s.kinds = backend.staticInfo().coreKinds
     s.kindsRead = true
 
+  result = Snapshot()
   result.time = epochTime() * 1000
   result.uptime = cur.uptimeSec
   result.load = cur.loadAvg
@@ -198,7 +209,7 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
   if cur.drive.isSome:
     let d = cur.drive.get
     var x = DriveSnapshot(readTotal: d.readBytes, writeTotal: d.writtenBytes, temp: known(d.tempC),
-                          health: (if d.health >= 0: some(d.health) else: none(float)))
+                          health: (if d.health >= 0: some(d.health) else: none[float]()))
     if s.prev.drive.isSome:
       x.readRate = rate(d.readBytes, s.prev.drive.get.readBytes, secs)
       x.writeRate = rate(d.writtenBytes, s.prev.drive.get.writtenBytes, secs)
@@ -209,7 +220,7 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
   for g in cur.gpus:
     result.gpus.add GpuSnapshot(name: g.name, vendor: g.vendor, unified: g.unified,
                                 cores: g.cores,
-                                util: (if g.utilization >= 0: some(g.utilization) else: none(float)),
+                                util: (if g.utilization >= 0: some(g.utilization) else: none[float]()),
                                 memUsed: known(g.memUsed), memTotal: known(g.memTotal),
                                 temp: known(g.temperature))
 
@@ -221,18 +232,16 @@ proc sample*(s: var Sampler; topN = 60): Snapshot =
     procCpu[p.pid] = p.cpuSeconds
     var cpu = 0.0
     if secs > 0 and p.pid in s.prevProcCpu:
-      cpu = max(0.0, p.cpuSeconds - s.prevProcCpu[p.pid]) / secs * 100
+      cpu = max(0.0, p.cpuSeconds - s.prevProcCpu.getOrDefault(p.pid)) / secs * 100
     procs[i] = ProcSnapshot(pid: p.pid, ppid: p.ppid, name: p.name, cpu: cpu, mem: p.rssBytes,
                             footprint: p.footprintBytes)
     if p.ioKnown:
       procIo[p.pid] = (p.readBytes, p.writeBytes)
       if secs > 0 and p.pid in s.prevProcIo:
-        let (r0, w0) = s.prevProcIo[p.pid]
+        let (r0, w0) = s.prevProcIo.getOrDefault(p.pid)
         procs[i].diskRead = some rate(p.readBytes, r0, secs)
         procs[i].diskWrite = some rate(p.writeBytes, w0, secs)
-  procs.sort(proc (a, b: ProcSnapshot): int =
-    result = cmp(b.cpu, a.cpu)
-    if result == 0: result = cmp(b.mem, a.mem))
+  procs.sort(busiestFirst)
   result.procs = procs[0 ..< min(topN, procs.len)]
   result.procCount = cur.procCount
   result.procVisible = cur.procs.len

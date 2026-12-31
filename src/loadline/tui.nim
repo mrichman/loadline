@@ -7,6 +7,10 @@
 ## tick. Plain ANSI escape codes, no curses library; Windows 10 and later
 ## understand them once virtual terminal processing is switched on.
 
+when defined(nimony):
+  {.feature: "v2".}
+  import std/syncio
+
 import std/[monotimes, os, terminal, times]
 import sysinfo, tuiview
 
@@ -22,8 +26,9 @@ when defined(windows):
     ENABLE_VIRTUAL_TERMINAL_PROCESSING = 0x0004'u32
   var savedOutMode: uint32
 else:
-  import std/[posix, termios]
-  var savedTermios: Termios
+  when defined(nimony): import platform/nimony_posix as posix
+  else: import std/[posix, termios]
+  var savedTermios = default(Termios)
 
 const intervals = [500, 1000, 2000, 5000]
 
@@ -58,6 +63,10 @@ proc leaveTerminal() {.noconv.} =
   else:
     discard tcSetAttr(STDIN_FILENO, TCSAFLUSH, addr savedTermios)
 
+proc onCtrlC() {.noconv.} =
+  leaveTerminal()
+  quit 0
+
 proc readKey(timeoutMs: int): string =
   ## Waits up to `timeoutMs` for input and returns what arrived ("" if none).
   ## An escape sequence (arrow keys etc.) comes back whole.
@@ -68,13 +77,14 @@ proc readKey(timeoutMs: int): string =
       sleep 15
     while kbhit() != 0: result.add char(getch())
   else:
-    var fds: TFdSet
+    result = ""
+    var fds {.noinit.}: TFdSet
     FD_ZERO(fds)
     FD_SET(STDIN_FILENO, fds)
     var tv = Timeval(tv_sec: posix.Time(timeoutMs div 1000),
                      tv_usec: Suseconds((timeoutMs mod 1000) * 1000))
     if select(STDIN_FILENO + 1, addr fds, nil, nil, addr tv) <= 0: return ""
-    var buf: array[32, char]
+    var buf {.noinit.}: array[32, char]
     let n = read(STDIN_FILENO, addr buf[0], buf.len)
     for i in 0 ..< max(0, n): result.add buf[i]
 
@@ -96,13 +106,11 @@ proc runTui*(appName, version: string; intervalMs: int; fahrenheit: bool) =
   var st = TuiState(appName: appName, version: version, info: readSystemInfo(),
                     intervalMs: intervalMs, fahrenheit: fahrenheit)
   let color = getEnv("NO_COLOR").len == 0
-  var sampler: Sampler
+  var sampler = Sampler()
   discard sampler.sample(topN = 0)   # primes the counters
 
   enterTerminal()
-  setControlCHook(proc () {.noconv.} =
-    leaveTerminal()
-    quit 0)
+  setControlCHook(onCtrlC)
   defer: leaveTerminal()
 
   var next = getMonoTime() + initDuration(milliseconds = 300)

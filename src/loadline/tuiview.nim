@@ -5,7 +5,12 @@
 ## the common Linux terminals all show; `color = false` (NO_COLOR) leaves them
 ## out. Number formats are the tray's, which match the window's.
 
-import std/[algorithm, math, options, sequtils, strutils, unicode]
+when defined(nimony):
+  {.feature: "v2".}
+  import compat
+
+import std/[algorithm, math, options, sequtils, unicode]
+import std/strutils except align, alignLeft   # these count bytes, not characters
 import sysinfo, traytext
 
 type
@@ -44,12 +49,14 @@ const
 proc add(l: var Line; text: string; style = sNone) = l.segs.add (text, style)
 
 proc width(l: Line): int =
+  result = 0
   for s in l.segs: result += s.text.runeLen
 
 proc line(prio = 0): Line = Line(prio: prio)
 
 proc render(l: Line; width: int; color: bool): string =
   ## Cuts the line at `width` columns (every character used here is one column wide).
+  result = ""
   var left = width
   for s in l.segs:
     if left <= 0: break
@@ -125,9 +132,10 @@ proc header(st: TuiState; width: int): Line =
     result.segs = left.segs
     result.add " ".repeat(room - left.width)
   result.add " "
-  result.segs.add right.segs
+  for s in right.segs: result.segs.add s
 
 proc cpuLines(st: TuiState; barW: int): seq[Line] =
+  result = @[]
   let c = st.snap.cpu
   var l = line()
   l.add "CPU  ", sBold
@@ -139,7 +147,7 @@ proc cpuLines(st: TuiState; barW: int): seq[Line] =
   l.add formatFloat(c.system, ffDecimal, 1) & "%", sSystem
   result.add l
 
-  var facts: seq[string]
+  var facts: seq[string] = @[]
   if c.freqAvg.isSome: facts.add fmtFreq(c.freqAvg.get)
   if c.temp.isSome: facts.add fmtTemp(c.temp.get, st.fahrenheit)
   if st.snap.load.len == 3:
@@ -182,6 +190,7 @@ proc memLine(st: TuiState; barW: int): Line =
     result.add " · swap " & fmtBytes(m.swapUsed.float) & " of " & fmtBytes(m.swapTotal.float), sDim
 
 proc gpuLines(st: TuiState; barW: int): seq[Line] =
+  result = @[]
   for i, g in st.snap.gpus:
     var l = line(if i == 0: 0 else: 1)
     l.add((if i == 0: "GPU  " else: "     "), sBold)
@@ -200,6 +209,7 @@ proc gpuLines(st: TuiState; barW: int): seq[Line] =
     result.add l
 
 proc netLines(st: TuiState; barW: int): seq[Line] =
+  result = @[]
   var l = line()
   l.add "NET  ", sBold
   l.add "↓ ", sNet
@@ -207,7 +217,9 @@ proc netLines(st: TuiState; barW: int): seq[Line] =
   l.add "↑ ", sSystem
   l.add fmtRate(st.snap.net.txRate)
   result.add l
-  let peak = max(max(st.rxHist & @[1.0]), max(st.txHist & @[1.0]))
+  var peak = 1.0
+  for v in st.rxHist: peak = max(peak, v)
+  for v in st.txHist: peak = max(peak, v)
   let half = max(4, (barW - 2) div 2)
   var h = line(2)
   h.add "          "
@@ -218,6 +230,7 @@ proc netLines(st: TuiState; barW: int): seq[Line] =
   result.add h
 
 proc diskLines(st: TuiState; barW: int): seq[Line] =
+  result = @[]
   for i, d in st.snap.disks:
     if i >= 4: break
     let p = if d.total == 0: 0.0 else: d.used.float / d.total.float * 100
@@ -228,15 +241,17 @@ proc diskLines(st: TuiState; barW: int): seq[Line] =
     l.add "  " & d.mount & " · " & fmtBytes(d.used.float) & " of " & fmtBytes(d.total.float), sDim
     result.add l
 
+proc mostMemoryFirst(a, b: ProcSnapshot): int = cmp(b.mem, a.mem)
+
 proc procLines(st: TuiState; width, rows: int): seq[Line] =
   let nameW = max(8, width - 7 - 2 - 7 - 2 - 9 - 1)
   var hdr = line()
   hdr.add align("PID", 7) & "  " & alignLeft("NAME", nameW), sDim
   hdr.add align("CPU %", 7), (if st.sortByMem: sDim else: sBold)
   hdr.add "  " & align("MEMORY", 9), (if st.sortByMem: sBold else: sDim)
-  result.add hdr
+  result = @[hdr]
   var procs = st.snap.procs
-  if st.sortByMem: procs.sort(proc (a, b: ProcSnapshot): int = cmp(b.mem, a.mem))
+  if st.sortByMem: procs.sort(mostMemoryFirst)
   for p in procs[0 ..< min(procs.len, rows - 1)]:
     var l = line()
     l.add align($p.pid, 7), sDim

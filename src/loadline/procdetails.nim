@@ -6,7 +6,10 @@
 ## as administrator), and on Windows the working folder and the names of open
 ## files, which no public API gives.
 
-import std/[algorithm, sequtils]
+when defined(nimony):
+  {.feature: "v2".}
+
+import std/algorithm
 import cmdline, ports, procactions
 export ProcSocket, SocketState
 
@@ -22,7 +25,9 @@ type ProcessDetails* = object
   ports*: seq[OpenPort]
 
 when defined(macosx):
-  import std/posix
+  when defined(nimony): import platform/nimony_posix
+  else: import std/posix
+  import compat
 
   type
     BsdInfo {.importc: "struct proc_bsdinfo", header: "<libproc.h>".} = object
@@ -46,26 +51,26 @@ when defined(macosx):
   proc proc_pidfdinfo(pid, fd, flavor: cint; buffer: pointer; size: cint): cint {.
     importc, header: "<libproc.h>".}
 
-  proc text(path: Path): string = $cast[cstring](unsafeAddr path[0])
+  template text(path: Path): string = textAt(addr path[0])
 
   proc readSystem(pid: int; d: var ProcessDetails) =
-    var bsd: BsdInfo
+    var bsd {.noinit.}: BsdInfo
     if proc_pidinfo(pid.cint, PROC_PIDTBSDINFO, 0, addr bsd, sizeof(bsd).cint) == sizeof(bsd):
       d.started = bsd.pbi_start_tvsec.float * 1000 + bsd.pbi_start_tvusec.float / 1000
       let user = getpwuid(Uid(bsd.pbi_uid))
       d.user = if user != nil: $user.pw_name else: $bsd.pbi_uid
-    var task: TaskInfo
+    var task {.noinit.}: TaskInfo
     if proc_pidinfo(pid.cint, PROC_PIDTASKINFO, 0, addr task, sizeof(task).cint) != sizeof(task):
       return   # not ours
     d.threads = task.pti_threadnum.int
-    var folders: Folders
+    var folders {.noinit.}: Folders
     if proc_pidinfo(pid.cint, PROC_PIDVNODEPATHINFO, 0, addr folders,
                     sizeof(folders).cint) == sizeof(folders): d.folder = folders.current.text
-    var fds: seq[FdInfo]
+    var fds: seq[FdInfo] = @[]
     d.descriptors = fileDescriptors(pid, fds)
     for i in 0 ..< d.descriptors:
       if fds[i].kind != PROX_FDTYPE_VNODE: continue
-      var file: FileInfo
+      var file {.noinit.}: FileInfo
       if proc_pidfdinfo(pid.cint, fds[i].fd, PROC_PIDFDVNODEPATHINFO, addr file,
                         sizeof(file).cint) == sizeof(file): d.files.add file.path.text
 
@@ -165,16 +170,21 @@ elif defined(windows):
       if entry.ownerPid == pid.uint32: inc d.threads
       more = Thread32Next(threads, addr entry) != 0
 
+proc alphabetical(a, b: string): int = cmp(a, b)
+
 proc readDetails*(pid: int; name: string): ProcessDetails =
   ## `name` must still match the PID, as for the actions.
-  result.descriptors = -1
+  result = ProcessDetails(descriptors: -1)
   if processName(pid) != name: return
   result.found = true
   result.path = programPath(pid)
   result.command = commandLines([pid])[0]
   readSystem(pid, result)
-  result.files = result.files.sorted.deduplicate(isSorted = true)
-  for file in result.files.mitems: file = file.validUtf8
+  var files = move(result.files)
+  files.sort(alphabetical)
+  result.files = @[]
+  for i, file in files:
+    if i == 0 or file != files[i - 1]: result.files.add file.validUtf8
   result.folder = result.folder.validUtf8
   result.path = result.path.validUtf8
   result.connections = connections(pid)

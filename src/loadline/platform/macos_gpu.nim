@@ -8,11 +8,15 @@
 ## * Intel Macs (AMD/Intel drivers): "vramUsedBytes", plus "VRAM,totalMB" on
 ##   the accelerator or its PCI parent
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/strutils
 import ../types
 import corefoundation, iokit
 
 proc readGpus*(): seq[GpuReading] =
+  result = @[]
   for acc in services("IOAccelerator"):
     let parent = acc.parent
     var g = GpuReading(utilization: -1, temperature: -1)

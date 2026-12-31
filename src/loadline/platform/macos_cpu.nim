@@ -10,6 +10,9 @@
 ## powermetrics-style tools use and have been stable for years. Every step
 ## fails soft: Intel Macs get empty results.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[math, strutils]
 import ../types
 import corefoundation, iokit
@@ -67,6 +70,7 @@ proc number(e: IoEntry; key: string): int =
 
 proc coreKinds*(): seq[CoreKind] =
   let cpus = entryAt("IODeviceTree:/cpus")
+  result = @[]
   if cpus.isNil: return
   for cpu in cpus.children("IODeviceTree"):
     let id = cpu.number("logical-cpu-id")
@@ -82,8 +86,9 @@ proc coreKinds*(): seq[CoreKind] =
 
 proc parseDvfs*(data: openArray[byte]): seq[float] =
   ## MHz of each performance state, from pairs of 32-bit frequency and voltage.
+  result = @[]
   for i in countup(0, data.len - 8, 8):
-    var f: uint32
+    var f = 0'u32
     for k in 0 .. 3: f = f or data[i + k].uint32 shl (8 * k)
     # M1 to M3 store Hz, M4 and later kHz.
     if f > 0: result.add(if f > 100_000_000: f.float / 1e6 else: f.float / 1e3)
@@ -111,11 +116,12 @@ proc openFrequency(): Frequency =
   let found = owned IOReportCopyChannelsInGroup(group.raw, subgroup.raw, 0, 0, 0)
   if found.isNil: return
   let wanted = found.mutableCopy
-  var subscribed: CFTypeRef
+  var subscribed: CFTypeRef = nil
   result.subscription = IOReportCreateSubscription(nil, wanted.raw, addr subscribed, 0, nil)
   result.channels = owned subscribed
 
 proc states(channel: CF): seq[StateTime] =
+  result = @[]
   for i in 0.cint ..< IOReportStateGetCount(channel.raw):
     result.add (borrowed(IOReportStateGetNameForIndex(channel.raw, i)).str,
                 IOReportStateGetResidency(channel.raw, i))
@@ -124,9 +130,10 @@ proc cpuFreqs*(): seq[float] =
   ## Mean MHz per logical CPU since the previous call on this thread. -1 for
   ## cores that were idle all along, and for every core on the first call.
   ## Empty where it isn't supported.
-  if frequency.isNil: frequency = openFrequency()
+  result = @[]
+  if frequency == nil: frequency = openFrequency()
   let f = frequency
-  if f.subscription.isNil: return
+  if f.subscription == nil: return
   let current = owned IOReportCreateSamples(f.subscription, f.channels.raw, nil)
   if current.isNil: return
   result = newSeq[float](f.kinds.len)
@@ -134,9 +141,10 @@ proc cpuFreqs*(): seq[float] =
 
   if not f.previous.isNil:
     # Cores of each kind, in logical CPU order: the order of their channels.
-    var cores: array[CoreKind, seq[int]]
-    for cpu, kind in f.kinds: cores[kind].add cpu
-    var seen: array[CoreKind, int]
+    var cores = default(array[CoreKind, seq[int]])
+    let kinds = f.kinds
+    for cpu, kind in kinds: cores[kind].add cpu
+    var seen = default(array[CoreKind, int])
     let delta = owned IOReportCreateSamplesDelta(f.previous.raw, current.raw, nil)
     for channel in delta["IOReportChannels"]:
       # Per-core channels are "ECPU<cluster><core>0" and "PCPU<cluster><core>0".
@@ -167,10 +175,11 @@ proc openThermal(): Thermal =
 
 proc cpuTemp*(): float =
   ## °C, the mean of the sensors on the CPU die, or -1.
-  const temperatureEvent = 15
-  if thermal.isNil: thermal = openThermal()
-  var readings: seq[float]
-  for sensor in thermal.sensors:
+  const temperatureEvent = 15'i32
+  if thermal == nil: thermal = openThermal()
+  var readings: seq[float] = @[]
+  let sensors = thermal.sensors
+  for sensor in sensors:
     let event = owned IOHIDServiceClientCopyEvent(sensor.raw, temperatureEvent, 0, 0)
     if event.isNil: continue
     let t = IOHIDEventGetFloatValue(event.raw, temperatureEvent shl 16)

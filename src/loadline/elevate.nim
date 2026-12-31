@@ -11,6 +11,9 @@
 ## user's own rights: a root process writing to a path that a user controls
 ## could be made to overwrite any file.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[os, strutils]
 
 type Elevation* = enum
@@ -29,7 +32,12 @@ when defined(windows):
   proc WaitForSingleObject(h: pointer; ms: uint32): uint32 {.stdcall, dynlib: "kernel32", importc.}
   proc CloseHandle(h: pointer): int32 {.stdcall, dynlib: "kernel32", importc.}
 else:
-  import std/[osproc, posix, streams, strtabs]
+  import std/[osproc, streams]
+  when defined(nimony):
+    import std/syncio
+    import platform/nimony_posix as posix
+  else: import std/posix
+  import compat
 
 proc canElevate*(): bool =
   when defined(linux): not isAdmin() and fileExists("/usr/bin/pkexec")
@@ -94,8 +102,8 @@ proc startAsAdmin*(window: pointer = nil): tuple[outcome: Elevation, message: st
       # osascript: "User canceled. (-128)"; pkexec: 126 is a closed dialog.
       elif "-128" in output or (defined(linux) and code == 126): (elCancelled, "")
       else: (elFailed, if output.len > 0: output.splitLines[^1] else: "The system refused.")
-    except OSError, IOError, ValueError:
-      (elFailed, getCurrentExceptionMsg())
+    except CatchableError as e:
+      (elFailed, errorText(e))
 
 # ----------------------------------------------------------- the second copy
 
@@ -120,23 +128,34 @@ when not defined(windows):
 
   var settingsUser: User   # home "" unless running as root for someone else
 
+  when defined(nimony):
+    # Changing the environment can raise there. Going on as root with the
+    # user's folders still in it would leave root's files in them.
+    proc putEnv(name, value: string) =
+      try: os.putEnv(name, value)
+      except: quit "can't change the environment"
+    proc delEnv(name: string) =
+      try: os.delEnv(name)
+      except: quit "can't change the environment"
+
   proc findUser*(uid: int): User =
     ## `home` is "" if there is no such user.
     let u = getpwuid(Uid(uid))
-    if u != nil: result = User(uid: u.pw_uid, gid: u.pw_gid, home: $u.pw_dir)
+    result = User()
+    if u != nil: result = User(uid: u.pw_uid, gid: u.pw_gid, home: textAt(u.pw_dir))
 
   proc useSettingsOf*(uid = -1) =
     ## When running as root: whose settings to use, by default whoever ran sudo.
     if not isAdmin(): return
     var id = uid
     if id < 0:
-      id = try: parseInt(getEnv("SUDO_UID", "0")) except ValueError: 0
+      id = try: parseInt(getEnv("SUDO_UID", "0")) except CatchableError: 0
     if id <= 0: return
     settingsUser = findUser(id)
     # What the web view caches belongs in root's own home folder: files of
     # root's in the user's would get in the way of a normal launch.
     let root = getpwuid(Uid(0))
-    if root != nil: putEnv("HOME", $root.pw_dir)
+    if root != nil: putEnv("HOME", textAt(root.pw_dir))
     let wayland = getEnv("WAYLAND_DISPLAY")
     if wayland.len > 0 and not wayland.isAbsolute:   # it's in the folder dropped below
       putEnv("WAYLAND_DISPLAY", getEnv("XDG_RUNTIME_DIR") / wayland)
@@ -146,6 +165,13 @@ when not defined(windows):
     ## "" for the usual place.
     settingsUser.home
 
+  when defined(nimony): {.pragma: mayRaise, raises.}
+  else: {.pragma: mayRaise.}
+
+  proc cannotSwitch*() {.mayRaise.} =
+    ## For `withSettingsRights`.
+    raiseError(IOError, "can't switch to the user's rights")
+
   template withSettingsRights*(body: untyped) =
     ## Runs `body` with the rights of the user whose settings are in use.
     if settingsUser.home.len == 0: body
@@ -153,7 +179,7 @@ when not defined(windows):
       let group = getegid()
       if setegid(settingsUser.gid) != 0 or seteuid(settingsUser.uid) != 0:
         discard setegid(group)
-        raise newException(OSError, "can't switch to the user's rights")
+        cannotSwitch()
       try: body
       finally:
         discard seteuid(Uid(0))

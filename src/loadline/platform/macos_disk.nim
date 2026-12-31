@@ -8,8 +8,12 @@
 ##
 ## The slower lookups are cached for a few seconds.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[monotimes, options, strutils, tables, times]
 import ../types
+import ../compat
 import corefoundation, iokit
 
 const
@@ -66,9 +70,9 @@ var
 
 proc findDrive(): Drive =
   result = Drive()
-  var fs: Statfs
+  var fs {.noinit.}: Statfs
   if statfs("/", addr fs) != 0: return
-  let device = $cast[cstring](addr fs.f_mntfromname[0])
+  let device = textAt(addr fs.f_mntfromname[0])
   if not device.startsWith("/dev/"): return
   var e = volumeEntry(device[5 .. ^1])
   while not e.isNil and result.smart.isNil:
@@ -80,23 +84,24 @@ proc readSmart(service: IoEntry): Smart =
   result = (-1.0, -1.0)
   if service.isNil: return
   var
-    plugIn: ptr ptr PlugIn
-    score: int32
+    plugIn: ptr ptr PlugIn = nil
+    score = 0'i32
   if IOCreatePlugInInterfaceForService(service.handle, kIONVMeSMARTUserClientTypeID,
-      kIOCFPlugInInterfaceID, addr plugIn, addr score) != 0 or plugIn.isNil:
+      kIOCFPlugInInterfaceID, addr plugIn, addr score) != 0 or plugIn == nil:
     return
   defer: discard IODestroyPlugInInterface(plugIn)
-  var found: pointer
+  var found: pointer = nil
   discard plugIn[].QueryInterface(plugIn, CFUUIDGetUUIDBytes(kIONVMeSMARTInterfaceID), addr found)
-  if found.isNil: return
+  if found == nil: return
   let log = cast[ptr ptr SmartPlugIn](found)
   defer: discard log[].Release(log)
-  var data: SmartData
+  var data {.noinit.}: SmartData
   if log[].SMARTReadData(log, addr data) == 0 and data.TEMPERATURE > 0:
     result = (data.TEMPERATURE.float - 273.15, max(0.0, 100 - data.PERCENTAGE_USED.float))
 
 proc readDrive*(): Option[DriveReading] =
-  if drive.isNil: drive = findDrive()
+  result = none[DriveReading]()
+  if drive == nil: drive = findDrive()
   if drive.driver.isNil: return
   let stats = drive.driver["Statistics"]
   if not stats.isDict: return
@@ -104,24 +109,28 @@ proc readDrive*(): Option[DriveReading] =
   if smartAt.isNone or now - smartAt.get > cacheFor:
     smart = readSmart(drive.smart)
     smartAt = some now
-  some DriveReading(readBytes: max(0, stats["Bytes (Read)"].integer).uint64,
-                    writtenBytes: max(0, stats["Bytes (Write)"].integer).uint64,
-                    tempC: smart.tempC, health: smart.health)
+  result = some DriveReading(readBytes: max(0, stats["Bytes (Read)"].integer).uint64,
+                             writtenBytes: max(0, stats["Bytes (Write)"].integer).uint64,
+                             tempC: smart.tempC, health: smart.health)
 
 proc finderAvailable(mount: string): uint64 =
   ## Free space with what macOS would purge on demand (caches, local
   ## snapshots) counted as free; 0 when the volume doesn't say. Asks another
   ## process, so not for every sample.
-  let url = owned CFURLCreateFromFileSystemRepresentation(nil, mount.cstring, mount.len.clong, true)
+  result = 0
+  var path = mount
+  let url = owned CFURLCreateFromFileSystemRepresentation(nil, path.toCString, mount.len.clong, true)
   if url.isNil: return
-  var value: CFTypeRef
+  var value: CFTypeRef = nil
   if CFURLCopyResourcePropertyForKey(url.raw, importantUsageKey, addr value, nil):
     result = max(0, owned(value).integer).uint64
 
 proc freeSpace*(mount: string; unused: uint64): uint64 =
   ## `unused` (what statfs calls available) plus what macOS would purge.
   let now = getMonoTime()
-  if mount notin purgeable or now - purgeable[mount][0] > cacheFor:
+  var (checkedAt, extra) = purgeable.getOrDefault(mount)
+  if mount notin purgeable or now - checkedAt > cacheFor:
     let avail = finderAvailable(mount)
-    purgeable[mount] = (now, if avail > unused: avail - unused else: 0'u64)
-  unused + purgeable[mount][1]
+    extra = if avail > unused: avail - unused else: 0'u64
+    purgeable[mount] = (now, extra)
+  unused + extra

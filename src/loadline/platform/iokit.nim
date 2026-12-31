@@ -1,6 +1,10 @@
 ## Reading macOS's IORegistry, the tree of devices and drivers. Like `CF`, an
 ## `IoEntry` holds a reference that Nim's destructors look after.
 
+when defined(nimony):
+  {.feature: "v2".}
+
+import ../compat
 import corefoundation
 
 {.passL: "-framework IOKit".}
@@ -45,13 +49,15 @@ proc isNil*(e: IoEntry): bool = e.handle == 0
 
 proc entryAt*(path: string): IoEntry =
   ## For example "IODeviceTree:/cpus".
-  IoEntry(handle: IORegistryEntryFromPath(mainPort, path.cstring))
+  var path = path
+  IoEntry(handle: IORegistryEntryFromPath(mainPort, path.toCString))
 
 proc volumeEntry*(bsdName: string): IoEntry =
   ## The volume or disk with a name like "disk3s1s1".
+  var name = bsdName
   # The call consumes the matching dictionary.
   IoEntry(handle: IOServiceGetMatchingService(
-    mainPort, IOBSDNameMatching(mainPort, 0, bsdName.cstring)))
+    mainPort, IOBSDNameMatching(mainPort, 0, name.toCString)))
 
 proc `[]`*(e: IoEntry; key: string): CF =
   ## A property of the entry; nil when it has none by that name.
@@ -59,28 +65,32 @@ proc `[]`*(e: IoEntry; key: string): CF =
   owned IORegistryEntryCreateCFProperty(e.handle, k.raw, nil, 0)
 
 proc parent*(e: IoEntry): IoEntry =
-  var up: IoHandle
+  result = IoEntry()
+  var up: IoHandle = 0
   if IORegistryEntryGetParentEntry(e.handle, "IOService", addr up) == 0:
     result = IoEntry(handle: up)
 
 proc conformsTo*(e: IoEntry; class: string): bool =
-  IOObjectConformsTo(e.handle, class.cstring) != 0
+  var class = class
+  IOObjectConformsTo(e.handle, class.toCString) != 0
 
-iterator entries(iter: IoHandle): IoEntry =
+iterator entries(iter: IoHandle): IoEntry {.sideEffect.} =
   let owner = IoEntry(handle: iter)
   while true:
     let e = IoEntry(handle: IOIteratorNext(owner.handle))
     if e.isNil: break
     yield e
 
-iterator services*(class: string): IoEntry =
+iterator services*(class: string): IoEntry {.sideEffect.} =
   ## Every running driver of a class.
-  var iter: IoHandle
+  var iter: IoHandle = 0
+  var name = class
   # The call consumes the matching dictionary.
-  if IOServiceGetMatchingServices(mainPort, IOServiceMatching(class.cstring), addr iter) == 0:
+  if IOServiceGetMatchingServices(mainPort, IOServiceMatching(name.toCString), addr iter) == 0:
     for e in entries(iter): yield e
 
-iterator children*(e: IoEntry; plane: string): IoEntry =
-  var iter: IoHandle
-  if IORegistryEntryGetChildIterator(e.handle, plane.cstring, addr iter) == 0:
+iterator children*(e: IoEntry; plane: string): IoEntry {.sideEffect.} =
+  var iter: IoHandle = 0
+  var name = plane
+  if IORegistryEntryGetChildIterator(e.handle, name.toCString, addr iter) == 0:
     for child in entries(iter): yield child

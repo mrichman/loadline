@@ -4,6 +4,11 @@
 ## release it when it goes out of scope and copying one retains it, so the
 ## modules that read sensors never call CFRelease themselves.
 
+when defined(nimony):
+  {.feature: "v2".}
+
+import ../compat
+
 {.passL: "-framework CoreFoundation".}
 
 type
@@ -72,19 +77,20 @@ proc isA(v: CF; typeId: culong): bool = v.raw != nil and CFGetTypeID(v.raw) == t
 # ------------------------------------------------------------- Nim to CF
 
 proc cf*(s: string): CF =
-  owned CFStringCreateWithCString(nil, s.cstring, kCFStringEncodingUTF8)
+  var s = s
+  owned CFStringCreateWithCString(nil, s.toCString, kCFStringEncodingUTF8)
 
 proc cf*(n: int32): CF =
   owned CFNumberCreate(nil, kCFNumberSInt32Type, unsafeAddr n)
 
 proc cfDict*(pairs: openArray[(string, CF)]): CF =
-  var owners: seq[CF]            # keeps the keys alive until the dictionary has them
-  var keys, values: seq[CFTypeRef]
+  var owners: seq[CF] = @[]      # keeps the keys alive until the dictionary has them
+  var keys, values: seq[CFTypeRef] = @[]
   for (key, value) in pairs:
     owners.add cf(key)
     keys.add owners[^1].raw
     values.add value.raw
-  if keys.len == 0: return
+  if keys.len == 0: return CF()
   owned CFDictionaryCreate(nil, addr keys[0], addr values[0], keys.len.clong,
                            addr kCFTypeDictionaryKeyCallBacks,
                            addr kCFTypeDictionaryValueCallBacks)
@@ -96,6 +102,7 @@ proc mutableCopy*(dict: CF): CF =
 
 proc bytes*(v: CF): seq[byte] =
   ## The contents of a CFData; empty for anything else.
+  result = @[]
   if v.isA(CFDataGetTypeID()):
     result = newSeq[byte](CFDataGetLength(v.raw).int)
     if result.len > 0: copyMem(addr result[0], CFDataGetBytePtr(v.raw), result.len)
@@ -103,10 +110,11 @@ proc bytes*(v: CF): seq[byte] =
 proc str*(v: CF): string =
   ## A CFString, or a CFData with text (IOKit stores some names as
   ## NUL-terminated bytes); "" for anything else.
+  result = ""
   if v.isA(CFStringGetTypeID()):
-    var buf: array[1024, char]
+    var buf {.noinit.}: array[1024, char]
     if CFStringGetCString(v.raw, cast[cstring](addr buf[0]), buf.len, kCFStringEncodingUTF8):
-      result = $cast[cstring](addr buf[0])
+      result = textAt(addr buf[0])
   else:
     for b in v.bytes:
       if b == 0: break
@@ -122,11 +130,12 @@ proc isDict*(v: CF): bool = v.isA(CFDictionaryGetTypeID())
 
 proc `[]`*(dict: CF; key: string): CF =
   ## Nil when there is no such key, or `dict` isn't a dictionary.
+  result = CF()
   if dict.isDict:
     let k = cf(key)
     result = borrowed CFDictionaryGetValue(dict.raw, k.raw)
 
-iterator items*(list: CF): CF =
+iterator items*(list: CF): CF {.sideEffect.} =
   ## The elements of a CFArray; none for anything else.
   if list.isA(CFArrayGetTypeID()):
     for i in 0 ..< CFArrayGetCount(list.raw):

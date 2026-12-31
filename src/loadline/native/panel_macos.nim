@@ -3,7 +3,16 @@
 ## (activating would bring the main window forward too). It closes on a click
 ## elsewhere, Esc, or a switch to another app or space.
 
-import std/[atomics, math, options, strutils, tables]
+when defined(nimony):
+  # "v2" without its automatic closures: the methods of a class are cdecl.
+  {.feature: "lenientnils", feature: "untyped", feature: "assumeSync", feature: "anonBlockBreaks",
+    feature: "lenientAliasing", feature: "varToverloads", feature: "implicitGenerics",
+    feature: "ignoreStyle", feature: "lenientconverters", feature: "staticOverloads",
+    feature: "lenientFloats".}
+
+import std/[math, options, strutils, tables]
+when defined(nimony): import ../nimony_threads
+else: import std/atomics
 import cocoa, ../[panel, procactions], ../platform/objc
 
 {.passL: "-framework CoreGraphics".}
@@ -137,7 +146,7 @@ proc look(pid: int; name: string): Look =
   ## An app's own name and icon, or else the process name and the icon of its
   ## program file.
   let key = (pid, name)
-  if key in looks: return looks[key]
+  if key in looks: return looks.getOrDefault(key)
   let app = objcClass("NSRunningApplication").get("runningApplicationWithProcessIdentifier:", pid.cint)
   var icon = app.get("icon")
   if icon.isNil:
@@ -156,7 +165,7 @@ proc look(pid: int; name: string): Look =
   looks[key] = result
 
 proc drawRing(p: Panel; center: NSPoint) =
-  proc arc(start, sweep: float; color: ObjcId) =
+  proc arc(start, sweep: float; color: ObjcId) {.closure.} =
     let path = objcClass("NSBezierPath").get("bezierPath")
     path.call("appendBezierPathWithArcWithCenter:radius:startAngle:endAngle:", center, 47.0,
               start, start + sweep)
@@ -179,7 +188,7 @@ proc drawChart(values: seq[float]; r: NSRect; color: ObjcId; down = false) =
   if values.len < 2: return
   let base = if down: r.y else: r.maxY
   let sign = if down: 1.0 else: -1.0
-  let step = r.w / (panelHistory - 1)
+  let step = r.w / float(panelHistory - 1)
   let left = r.maxX - step * float(values.len - 1)
   let line = objcClass("NSBezierPath").get("bezierPath")
   for i, value in values:
@@ -270,7 +279,7 @@ proc drawProcesses(procs: seq[PanelRow]; top: float) =
     right = width - margin
     second = right - 68   # the download column, left of the upload one
   let two = procs[0].value2.len > 0
-  proc title(s: string; x, w: float; align = textLeft) =
+  proc title(s: string; x, w: float; align = textLeft) {.closure.} =
     s.draw x, top, w, 11.5, align, NSFontWeightMedium, color"secondaryLabelColor"
   title "Process", 34, 150
   if two:
@@ -303,10 +312,10 @@ proc layout(p: Panel; draw: bool): float =
   template drawing(body: untyped) =
     if draw: body
 
-  proc heading(title: string) =
+  proc heading(title: string) {.closure.} =
     if draw: drawHeading title, y
 
-  proc rows(rows: openArray[PanelRow]) =
+  proc rows(rows: seq[PanelRow]) {.closure.} =
     for row in rows:   # a value with line breaks makes its row taller
       if draw: drawRow row, y
       y += rowHeight + lineHeight * row.value.count('\n').float
@@ -391,7 +400,7 @@ proc isOpen(): bool = openKind.load != closed
 proc openPanel*(): Option[PanelKind] =
   ## The kind of the open panel. Safe from any thread.
   let kind = openKind.load
-  if kind != closed: result = some PanelKind(kind)
+  if kind != closed: some(PanelKind(kind)) else: none[PanelKind]()
 
 proc workspaceNotifications(): ObjcId =
   objcClass("NSWorkspace").get("sharedWorkspace").get("notificationCenter")

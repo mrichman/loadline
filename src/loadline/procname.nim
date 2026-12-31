@@ -6,6 +6,9 @@
 ## The process list and the process actions both get names here: an action
 ## goes ahead only if the PID still has the name the list showed.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[os, strutils]
 
 proc completeName*(short: string; limit: int; candidates: varargs[string]): string =
@@ -18,23 +21,23 @@ proc completeName*(short: string; limit: int; candidates: varargs[string]): stri
   short
 
 when defined(macosx):
+  import compat
+
   const nameLimit = 31   # 2 * MAXCOMLEN with the terminating zero
 
   proc proc_name(pid: cint; buffer: pointer; size: uint32): cint {.importc, header: "<libproc.h>".}
   proc proc_pidpath(pid: cint; buffer: pointer; size: uint32): cint {.importc, header: "<libproc.h>".}
 
   proc programPath*(pid: int): string =
-    var buf: array[4096, char]   # PROC_PIDPATHINFO_MAXSIZE
-    let n = proc_pidpath(pid.cint, addr buf[0], buf.len.uint32)
-    if n <= 0: return ""
-    result = newString(n)
-    copyMem(addr result[0], addr buf[0], n)
+    var buf {.noinit.}: array[4096, char]   # PROC_PIDPATHINFO_MAXSIZE
+    if proc_pidpath(pid.cint, addr buf[0], buf.len.uint32) <= 0: return ""
+    textAt(addr buf[0])
 
   proc processName*(pid: int): string =
     ## "" if there is no such process.
-    var buf: array[256, char]
+    var buf {.noinit.}: array[256, char]
     if proc_name(pid.cint, addr buf[0], buf.len.uint32) <= 0: return ""
-    result = $cast[cstring](addr buf[0])
+    result = textAt(addr buf[0])
     if result.len >= nameLimit: result = completeName(result, nameLimit, programPath(pid))
 
 elif defined(linux):

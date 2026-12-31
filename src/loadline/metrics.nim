@@ -5,6 +5,10 @@
 ## and `_total` counters for the cumulative network bytes, so PromQL's
 ## `rate()` works on them. Pure code, so it is unit tested.
 
+when defined(nimony):
+  {.feature: "v2".}
+  import compat
+
 import std/[math, options, sequtils, strutils]
 import sysinfo
 
@@ -12,6 +16,7 @@ type Exposition = object
   text: string
 
 proc escapeLabel(v: string): string =
+  result = ""
   for c in v:
     case c
     of '\\': result.add "\\\\"
@@ -46,10 +51,22 @@ proc gauge(e: var Exposition; name, help: string; value: float) =
   e.family(name, "gauge", help)
   e.sample(name, value)
 
+proc scaled[T: SomeNumber](x: Option[T]; by: float): Option[float] =
+  if x.isSome: some(x.get.float * by) else: none[float]()
+
+proc gpuFamily(e: var Exposition; name, help: string; gpus: seq[GpuSnapshot];
+               values: seq[Option[float]]) =
+  ## One sample for each GPU whose value is known.
+  if not values.anyIt(it.isSome): return
+  e.family(name, "gauge", help)
+  for i, g in gpus:
+    if values[i].isSome:
+      e.sample(name, values[i].get, {"gpu": $i, "name": g.name, "vendor": g.vendor})
+
 proc prometheusText*(info: SystemInfo; s: Snapshot; version: string;
                      sampleSeconds: float): string =
   ## `sampleSeconds`: how long taking the snapshot took (Loadline's own cost).
-  var e: Exposition
+  var e = Exposition(text: "")
 
   e.family("loadline_build_info", "gauge", "Loadline version and the Nim version it was built with.")
   e.sample("loadline_build_info", 1, {"version": version, "nim": NimVersion})
@@ -114,20 +131,15 @@ proc prometheusText*(info: SystemInfo; s: Snapshot; version: string;
   e.sample("loadline_network_transmit_bytes_total", s.net.txTotal.float)
 
   # GPUs
-  template gpuFamily(metric, help: string; field: untyped) =
-    if s.gpus.anyIt(it.field.isSome):
-      e.family(metric, "gauge", help)
-      for i, g in s.gpus:
-        if g.field.isSome:
-          e.sample(metric, float(g.field.get) * scale,
-                   {"gpu": $i, "name": g.name, "vendor": g.vendor})
-  block:
-    var scale = 0.01
-    gpuFamily("loadline_gpu_usage_ratio", "GPU busy share over the last interval (0-1).", util)
-    scale = 1.0
-    gpuFamily("loadline_gpu_memory_used_bytes", "GPU memory in use: VRAM, or the GPU's share of unified memory.", memUsed)
-    gpuFamily("loadline_gpu_memory_total_bytes", "Dedicated GPU memory.", memTotal)
-    gpuFamily("loadline_gpu_temperature_celsius", "GPU temperature.", temp)
+  e.gpuFamily("loadline_gpu_usage_ratio", "GPU busy share over the last interval (0-1).",
+              s.gpus, s.gpus.mapIt(scaled(it.util, 0.01)))
+  e.gpuFamily("loadline_gpu_memory_used_bytes",
+              "GPU memory in use: VRAM, or the GPU's share of unified memory.",
+              s.gpus, s.gpus.mapIt(scaled(it.memUsed, 1.0)))
+  e.gpuFamily("loadline_gpu_memory_total_bytes", "Dedicated GPU memory.",
+              s.gpus, s.gpus.mapIt(scaled(it.memTotal, 1.0)))
+  e.gpuFamily("loadline_gpu_temperature_celsius", "GPU temperature.",
+              s.gpus, s.gpus.mapIt(scaled(it.temp, 1.0)))
 
   e.gauge("loadline_processes", "Processes running.", s.procCount.float)
   e.text

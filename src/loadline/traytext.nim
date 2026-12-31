@@ -2,6 +2,9 @@
 ## Kept apart from the native code so it can be unit tested; the number
 ## formats match the page's (src/ui/app.js).
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[math, options, sequtils, strutils, unicode]
 import sysinfo
 
@@ -43,6 +46,7 @@ proc memPct*(m: MemSnapshot): float =
 
 proc systemDisk*(s: Snapshot): Option[DiskSnapshot] =
   ## "/", or the first drive on Windows.
+  result = none[DiskSnapshot]()
   for d in s.disks:
     if d.mount == "/": return some d
   if s.disks.len > 0: result = some s.disks[0]
@@ -58,8 +62,8 @@ proc trayTitle*(s: Snapshot; show: TrayItems): string =
   ## Next to the icon, e.g. "CPU 13%  RAM 71%  SSD 62%  ↓  240 ↑   12 KB/s".
   ## Numbers are padded with figure spaces (as wide as a digit), so the icons
   ## beside this one don't shift with every sample.
-  proc pad(num: string; width: int): string = unicode.align(num, width, "\u2007".runeAt(0))
-  var parts: seq[string]
+  proc pad(num: string; width: Natural): string = unicode.align(num, width, "\u2007".runeAt(0))
+  var parts: seq[string] = @[]
   if show.cpu: parts.add "CPU " & pad(fmtPct(s.cpu.total), 3)
   if show.ram: parts.add "RAM " & pad(fmtPct(memPct(s.mem)), 3)
   let ssd = ssdPct(s)
@@ -70,6 +74,7 @@ proc trayTitle*(s: Snapshot; show: TrayItems): string =
 
 proc trayCells*(s: Snapshot; show: TrayItems): seq[TrayCell] =
   ## The readings of `trayTitle` as columns, for macOS.
+  result = @[]
   if show.cpu: result.add TrayCell(top: "CPU", bottom: fmtPct(s.cpu.total))
   if show.ram: result.add TrayCell(top: "RAM", bottom: fmtPct(memPct(s.mem)))
   let ssd = ssdPct(s)
@@ -93,7 +98,7 @@ proc trayLines*(s: Snapshot; fahrenheit: bool): seq[string] =
   var cpu = "CPU  " & fmtPct(s.cpu.total)
   if s.cpu.freqAvg.isSome: cpu.add " · " & fmtFreq(s.cpu.freqAvg.get)
   if s.cpu.temp.isSome: cpu.add " · " & fmtTemp(s.cpu.temp.get, fahrenheit)
-  result.add cpu
+  result = @[cpu]
   result.add "Memory  " & fmtPct(memPct(s.mem)) & " · " & fmtBytes(s.mem.used.float) &
              " of " & fmtBytes(s.mem.total.float)
   for g in s.gpus:

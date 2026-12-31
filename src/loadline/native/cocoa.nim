@@ -1,5 +1,8 @@
 ## The parts of AppKit shared by the macOS menu bar, tray icon and panels.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import ../platform/objc
 
 {.passL: "-framework AppKit".}
@@ -21,7 +24,7 @@ var
 
 proc app*(): ObjcId = objcClass("NSApplication").get("sharedApplication")
 
-proc color*(name: static string): ObjcId = objcClass("NSColor").get(name)
+template color*(name: string): ObjcId = objcClass("NSColor").get(name)
   ## Such as `color"labelColor"`.
 
 proc digitFont*(size: float; weight = 0.0): ObjcId =

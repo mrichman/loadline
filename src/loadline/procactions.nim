@@ -5,6 +5,9 @@
 ## unless that PID still has that name: PIDs are reused, and the process the
 ## user clicked may have exited before they confirmed.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[os, strutils]
 when not defined(windows):
   import procname
@@ -28,26 +31,29 @@ proc success(): ActionResult = ActionResult(ok: true)
 
 when defined(macosx):
   {.passL: "-framework AppKit".}
-  import std/[options, posix]
+  import std/options
+  when defined(nimony): import platform/nimony_posix as posix
+  else: import std/posix
   import platform/objc
   proc askToQuit(pid: int): Option[bool] =
     ## Asks a GUI app to quit the way the Dock does (an Apple Event), so it can
     ## offer to save documents. False when the app refused, none when the
     ## process isn't an app.
     const activationPolicyProhibited = 2
+    result = none[bool]()
     autoreleasePool:
-      let app = objcClass("NSRunningApplication").send(
-        ObjcId, "runningApplicationWithProcessIdentifier:", pid.cint)
+      let app = objcClass("NSRunningApplication").get(
+        "runningApplicationWithProcessIdentifier:", pid.cint)
       if not app.isNil and app.send(int, "activationPolicy") != activationPolicyProhibited:
         result = some app.send(bool, "terminate")
 
   proc revealInFinder(path: string) =
     ## Opens a Finder window with the file selected.
     autoreleasePool:
-      let url = objcClass("NSURL").send(ObjcId, "fileURLWithPath:", nsString(path))
-      let urls = objcClass("NSArray").send(ObjcId, "arrayWithObject:", url)
-      objcClass("NSWorkspace").send(ObjcId, "sharedWorkspace")
-        .send(void, "activateFileViewerSelectingURLs:", urls)
+      let url = objcClass("NSURL").get("fileURLWithPath:", nsString(path))
+      let urls = objcClass("NSArray").get("arrayWithObject:", url)
+      objcClass("NSWorkspace").get("sharedWorkspace")
+        .call("activateFileViewerSelectingURLs:", urls)
 
 elif defined(linux):
   import std/[osproc, posix]

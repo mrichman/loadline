@@ -10,17 +10,23 @@
 ## needs OpenSSL, which macOS doesn't come with. It is deprecated in favor of
 ## NSURLSession, but that one only answers through Objective-C blocks.
 
-import std/[monotimes, nativesockets, net, posix, strutils, times]
-import ../types
+when defined(nimony):
+  {.feature: "v2".}
+
+import std/[monotimes, strutils, times]
+when defined(nimony): import nimony_posix as posix
+else: import std/[nativesockets, net, posix]
+import ../[compat, types]
 import corefoundation, objc
+when defined(nimony): import ../nimony_threads
 
 {.passL: "-framework Foundation -framework SystemConfiguration".}
 
 const
   resolver4 = "1.1.1.1"
   resolver6 = "2606:4700:4700::1111"
-  traceUrls = [cstring("https://" & resolver4 & "/cdn-cgi/trace"),
-               cstring("https://[" & resolver6 & "]/cdn-cgi/trace")]
+  traceUrls = ["https://" & resolver4 & "/cdn-cgi/trace",
+               "https://[" & resolver6 & "]/cdn-cgi/trace"]
   scHeader = "<SystemConfiguration/SystemConfiguration.h>"
 
 type
@@ -35,7 +41,7 @@ type
     ifa_addr: ptr SockAddr
 
   Fetch = object
-    url: cstring
+    second: bool              # which of `traceUrls`
     page: array[1024, char]   # zero-terminated; empty if it failed
 
 var
@@ -57,6 +63,7 @@ proc defaultRoute(): string =
   ## The interface that carries the default route, such as "en0"; "" offline.
   let name = cf"network-panel"
   let store = owned SCDynamicStoreCreate(nil, name.raw, nil, nil)
+  result = ""
   if store.isNil: return
   for version in ["IPv4", "IPv6"]:
     let key = cf("State:/Network/Global/" & version)
@@ -64,15 +71,16 @@ proc defaultRoute(): string =
     if result.len > 0: return
 
 proc text(a: ptr SockAddr): string =
-  var buf: array[64, char]
+  var buf {.noinit.}: array[64, char]
   let ip = if a.sa_family.cint == posix.AF_INET: cast[pointer](addr cast[ptr Sockaddr_in](a).sin_addr)
            else: cast[pointer](addr cast[ptr Sockaddr_in6](a).sin6_addr)
-  if inet_ntop(a.sa_family.cint, ip, cast[cstring](addr buf[0]), buf.len.int32) != nil:
-    result = $cast[cstring](addr buf[0])
+  if inet_ntop(a.sa_family.cint, ip, cast[cstring](addr buf[0]), sizeof(buf).int32) != nil:
+    textAt(addr buf[0])
+  else: ""
 
 proc activeInterface*(): Interface =
   ## The interface in use; all empty when offline.
-  result.bsdName = defaultRoute()
+  result = Interface(bsdName: defaultRoute())
   if result.bsdName.len == 0: return
 
   # The hardware address comes from here because getifaddrs hides it
@@ -82,14 +90,14 @@ proc activeInterface*(): Interface =
       result.name = borrowed(SCNetworkInterfaceGetLocalizedDisplayName(i.raw)).str
       result.mac = borrowed(SCNetworkInterfaceGetHardwareAddressString(i.raw)).str
 
-  var list: ptr IfAddrs
+  var list: ptr IfAddrs = nil
   if getifaddrs(addr list) != 0: return
   defer: freeifaddrs(list)
   var a = list
   while a != nil:
     let entry = a
     a = a.ifa_next
-    if entry.ifa_addr.isNil or $entry.ifa_name != result.bsdName: continue
+    if entry.ifa_addr == nil or $entry.ifa_name != result.bsdName: continue
     result.up = (entry.ifa_flags and IFF_UP) != 0 and (entry.ifa_flags and IFF_RUNNING) != 0
     let family = entry.ifa_addr.sa_family.cint
     if family == posix.AF_INET:
@@ -99,52 +107,59 @@ proc activeInterface*(): Interface =
        IN6_IS_ADDR_LINKLOCAL(addr cast[ptr Sockaddr_in6](entry.ifa_addr).sin6_addr) == 0:
       result.ip = entry.ifa_addr.text
 
-proc connectMs(host: string; domain: Domain): float =
-  try:
-    let socket = newSocket(domain, buffered = false)
-    defer: socket.close()
+proc connectMs(host: string): float =
+  const timeout = 1000
+  when defined(nimony):
     let start = getMonoTime()
-    socket.connect(host, Port(443), timeout = 1000)
-    (getMonoTime() - start).inNanoseconds.float / 1e6
-  except OSError, TimeoutError:
-    -1.0
+    if canConnect(host, 443, timeout): (getMonoTime() - start).inNanoseconds.float / 1e6
+    else: -1.0
+  else:
+    try:
+      let socket = newSocket(if ':' in host: Domain.AF_INET6 else: Domain.AF_INET, buffered = false)
+      defer: socket.close()
+      let start = getMonoTime()
+      socket.connect(host, Port(443), timeout = timeout)
+      (getMonoTime() - start).inNanoseconds.float / 1e6
+    except OSError, TimeoutError:
+      -1.0
 
 proc latency*(): float =
   ## Milliseconds for one round trip, or -1 when offline. A TCP handshake
   ## rather than a ping, because many networks drop pings.
-  result = connectMs(resolver4, Domain.AF_INET)
-  if result < 0: result = connectMs(resolver6, Domain.AF_INET6)
+  result = connectMs(resolver4)
+  if result < 0: result = connectMs(resolver6)
 
 proc parseTrace*(page: string): PublicIp =
   ## From the trace page's "key=value" lines.
+  result = PublicIp()
   for line in page.splitLines:
     if line.startsWith("ip="): result.address = line[3 .. ^1]
     elif line.startsWith("loc="): result.country = line[4 .. ^1]
 
-proc fetch(f: ptr Fetch) {.thread.} =
+proc fetch(f: ptr Fetch) {.nimcall, gcsafe.} =
   const ignoreCache = 1'u   # NSURLRequestReloadIgnoringLocalCacheData
   autoreleasePool:
-    let url = objcClass("NSURL").get("URLWithString:",
-      objcClass("NSString").get("stringWithUTF8String:", f.url))
+    let url = objcClass("NSURL").get("URLWithString:", nsString(traceUrls[ord(f.second)]))
     let request = objcClass("NSMutableURLRequest").get(
       "requestWithURL:cachePolicy:timeoutInterval:", url, ignoreCache, 4.0)
     request.call("setHTTPShouldHandleCookies:", false)
     request.call("setValue:forHTTPHeaderField:", nsString"network-monitor", nsString"User-Agent")
-    var response: ObjcId
+    var response = nilId
     let data = objcClass("NSURLConnection").get(
       "sendSynchronousRequest:returningResponse:error:", request, addr response, pointer(nil))
     if not data.isNil and response.send(int, "statusCode") == 200:
-      data.call("getBytes:length:", pointer(addr f.page), uint(f.page.len - 1))
+      data.call("getBytes:length:", pointer(addr f.page[0]), uint(f.page.len - 1))
 
 proc publicAddresses*(): seq[PublicIp] =
   ## As seen from outside, over IPv4 and then IPv6, leaving out what there is
   ## no connection for. Takes about 4 seconds at most.
-  var fetches: array[2, Fetch]
-  var threads: array[2, Thread[ptr Fetch]]
-  for i, url in traceUrls:
-    fetches[i].url = url
+  result = @[]
+  var fetches = default(array[2, Fetch])
+  var threads = default(array[2, Thread[ptr Fetch]])
+  for i in 0 .. 1:
+    fetches[i].second = i == 1
     createThread(threads[i], fetch, addr fetches[i])
-  joinThreads(threads)
-  for f in fetches.mitems:
-    let ip = parseTrace($cast[cstring](addr f.page))
+  for i in 0 .. 1:
+    joinThread(threads[i])
+    let ip = parseTrace(textAt(addr fetches[i].page[0]))
     if ip.address.len > 0: result.add ip

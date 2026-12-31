@@ -5,7 +5,14 @@
 ## responder chain. Check marks come from validateMenuItem:, which AppKit calls
 ## just before a menu opens.
 
-import commands, cocoa, ../platform/objc
+when defined(nimony):
+  # "v2" without its automatic closures: the methods of a class are cdecl.
+  {.feature: "lenientnils", feature: "untyped", feature: "assumeSync", feature: "anonBlockBreaks",
+    feature: "lenientAliasing", feature: "varToverloads", feature: "implicitGenerics",
+    feature: "ignoreStyle", feature: "lenientconverters", feature: "staticOverloads",
+    feature: "lenientFloats".}
+
+import commands, cocoa, ../platform/objc, ../compat
 
 const
   # NSEventModifierFlags
@@ -51,7 +58,8 @@ proc newTarget(): ObjcId =
   ## The object our own menu items call.
   let class = subclass("LLMenuTarget", "NSObject"):
     proc command(self, item: ObjcId) {.selector: "command:".} =
-      case (let c = toCommand(item.send(int, "tag")); c)
+      let c = toCommand(item.send(int, "tag"))
+      case c
       of mcNone: discard
       of mcAbout: showAbout()
       else: handler(c)
@@ -87,7 +95,8 @@ proc addMenu(menu: ObjcId; title: string): ObjcId =
   menu.item(title, nil).call("setSubmenu:", result)
 
 proc useIcon(png: string) =
-  let data = objcClass("NSData").get("dataWithBytes:length:", png.cstring, png.len.uint)
+  var png = png
+  let data = objcClass("NSData").get("dataWithBytes:length:", png.toCString, png.len.uint)
   let icon = objcClass("NSImage").get("alloc").get("initWithData:", data).get("autorelease")
   if not icon.isNil: app().call("setApplicationIconImage:", icon)
 

@@ -4,6 +4,9 @@
 ## * Windows – DWMWA_USE_IMMERSIVE_DARK_MODE on the HWND
 ## * Linux   – GtkSettings "gtk-application-prefer-dark-theme"
 
+when defined(nimony):
+  {.feature: "v2".}
+
 type ThemeMode* = enum
   tmSystem = "system", tmLight = "light", tmDark = "dark"
 
@@ -12,13 +15,13 @@ when defined(macosx):
   import platform/objc
 
   proc applyNativeTheme*(window: pointer; mode: ThemeMode; effectiveDark: bool) =
-    if window.isNil: return
+    if window == nil: return
     autoreleasePool:
       var appearance = ObjcId(nil)   # follows the system
       if mode != tmSystem:
         let name = if mode == tmDark: "NSAppearanceNameDarkAqua" else: "NSAppearanceNameAqua"
-        appearance = objcClass("NSAppearance").send(ObjcId, "appearanceNamed:", nsString(name))
-      ObjcId(window).send(void, "setAppearance:", appearance)
+        appearance = objcClass("NSAppearance").get("appearanceNamed:", nsString(name))
+      ObjcId(window).call("setAppearance:", appearance)
 
 elif defined(windows):
   {.passL: "-ldwmapi".}
@@ -31,7 +34,7 @@ elif defined(windows):
     SWP_REDRAW_FRAME = 0x0001'u32 or 0x0002 or 0x0004 or 0x0010 or 0x0020  # NOSIZE|NOMOVE|NOZORDER|NOACTIVATE|FRAMECHANGED
 
   proc applyNativeTheme*(window: pointer; mode: ThemeMode; effectiveDark: bool) =
-    if window.isNil: return
+    if window == nil: return
     var dark: int32 = if effectiveDark: 1 else: 0
     discard DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, addr dark, 4)
     discard SetWindowPos(window, nil, 0, 0, 0, 0, SWP_REDRAW_FRAME.cuint)

@@ -1,5 +1,8 @@
 ## What the menus and the tray icon of every OS share.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 type
   MenuCommand* = enum
     ## The number is also the menu item's ID (Windows) or tag (macOS).

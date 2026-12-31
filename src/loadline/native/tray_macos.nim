@@ -9,8 +9,16 @@
 ## (windowShouldClose:, applicationShouldHandleReopen:hasVisibleWindows:) are
 ## added to those classes.
 
+when defined(nimony):
+  # "v2" without its automatic closures: the methods of a class are cdecl.
+  {.feature: "lenientnils", feature: "untyped", feature: "assumeSync", feature: "anonBlockBreaks",
+    feature: "lenientAliasing", feature: "varToverloads", feature: "implicitGenerics",
+    feature: "ignoreStyle", feature: "lenientconverters", feature: "staticOverloads",
+    feature: "lenientFloats".}
+
 import std/math
 import commands, cocoa, ../[panel, traytext], ../platform/objc
+when defined(nimony): import ../compat
 import panel_macos as detail
 
 const
@@ -58,9 +66,9 @@ type Style = object
   font, attributes: ObjcId
 
 proc style(size: float; color: ObjcId): Style =
-  result.font = digitFont(size)
-  result.attributes = nsDictionary({NSFontAttributeName: result.font,
-                                    NSForegroundColorAttributeName: color})
+  let font = digitFont(size)
+  Style(font: font, attributes: nsDictionary({NSFontAttributeName: font,
+                                              NSForegroundColorAttributeName: color}))
 
 proc style(size: float): Style = style(size, color"labelColor")
 
@@ -80,7 +88,7 @@ proc width(cell: TrayCell): float =
   else:
     max(width(cell.top, style(labelSize)), width("100%", style(valueSize)))
 
-iterator columns(): (TrayCell, float, float) =
+iterator columns(): (TrayCell, float, float) {.sideEffect.} =
   ## Each reading with its left edge and width.
   var x = pad
   for cell in cells:
@@ -89,6 +97,7 @@ iterator columns(): (TrayCell, float, float) =
     x += w + gap
 
 proc layoutWidth(): float =
+  result = 0
   for _, x, w in columns(): result = x + w + pad
 
 proc drawCells(bounds: NSRect) =
@@ -141,6 +150,7 @@ proc applyCells() =
 proc togglePanelUnderPointer(button: ObjcId): bool =
   ## Opens or closes the panel of the reading under the pointer. False when
   ## there is none there.
+  result = false
   # The click itself says the middle of the item wherever it was (seen on
   # macOS 27), so ask for the pointer's position.
   let pointer = objcClass("NSEvent").send(NSPoint, "mouseLocation")
@@ -159,7 +169,8 @@ proc togglePanelUnderPointer(button: ObjcId): bool =
 proc newTarget(): ObjcId =
   let class = subclass("LLTrayTarget", "NSObject"):
     proc command(self, item: ObjcId) {.selector: "command:".} =
-      case (let c = toCommand(item.send(int, "tag")); c)
+      let c = toCommand(item.send(int, "tag"))
+      case c
       of mcNone: discard
       of mcShow: showWindow()
       else: handler(c)
@@ -208,6 +219,7 @@ proc hookDelegates() =
       if not enabled: return true
       sender.call("orderOut:", nilId)
       app().call("setActivationPolicy:", policyAccessory)
+      false
 
   hook(app()):
     proc shouldReopen(self, sender: ObjcId; visible: bool): bool {.

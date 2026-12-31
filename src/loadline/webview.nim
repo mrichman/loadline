@@ -8,18 +8,29 @@
 ## * Linux   – GTK + WebKitGTK (found with pkg-config)
 ## * Windows – Win32 + Microsoft Edge WebView2 (needs `WebView2.h` at build time)
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/strutils
 
 # Compile-time paths are joined with "/" rather than std/os's `/`: when
 # cross-compiling, `/` uses the *target's* separator ("\\" for Windows), which
 # breaks paths on a Linux/macOS build host. Every OS accepts "/".
-const
-  srcDir = currentSourcePath().replace('\\', '/').rsplit('/', 1)[0]   # src/loadline
-  vendorRoot = srcDir & "/../../vendor"
-  vendorDir = vendorRoot & "/webview"
-  cxxFlags = "-std=c++14 -DWEBVIEW_STATIC -I\"" & vendorDir & "\""
+when not defined(nimony):
+  const
+    srcDir = currentSourcePath().replace('\\', '/').rsplit('/', 1)[0]   # src/loadline
+    vendorRoot = srcDir & "/../../vendor"
+    vendorDir = vendorRoot & "/webview"
+    cxxFlags = "-std=c++14 -DWEBVIEW_STATIC -I\"" & vendorDir & "\""
 
-when defined(macosx):
+when defined(nimony):   # macOS only, see platform/nimony_posix.nim
+  import std/syncio
+  import compat
+  {.passL: "-framework WebKit -framework Cocoa -lc++".}
+  {.compile("${path}/../../vendor/webview/webview.cc",
+            "-std=c++14 -DWEBVIEW_STATIC -I${path}/../../vendor/webview").}
+
+elif defined(macosx):
   {.passL: "-framework WebKit -framework Cocoa".}
   {.compile(vendorDir & "/webview.cc", cxxFlags).}
 
@@ -60,6 +71,8 @@ elif defined(windows):
 else:
   {.error: "Unsupported platform for webview".}
 
+when not defined(nimony): import compat
+
 type
   Webview* = distinct pointer
   WebviewError* = enum
@@ -89,18 +102,20 @@ proc webview_bind(w: Webview; name: cstring; fn: BindCallback; arg: pointer): We
 proc webview_return(w: Webview; id: cstring; status: cint; result: cstring): WebviewError
 {.pop.}
 
-proc check(err: WebviewError; what: string) =
-  if err != weOk:
-    raise newException(OSError, "webview: " & what & " failed (" & $err & ")")
+proc fail(message: string) =
+  when defined(nimony): quit "webview: " & message   # nothing could handle it
+  else: raise newException(OSError, "webview: " & message)
 
-proc isNil*(w: Webview): bool {.borrow.}
+proc check(err: WebviewError; what: string) =
+  if err != weOk: fail what & " failed (" & $err & ")"
+
+proc isNil*(w: Webview): bool = pointer(w) == nil
 
 proc newWebview*(debug = false): Webview =
   ## Creates a top-level window with an embedded browser view.
   result = webview_create(debug.cint, nil)
   if result.isNil:
-    raise newException(OSError,
-      "webview: could not create a window (is a display/WebView runtime available?)")
+    fail "could not create a window (is a display/WebView runtime available?)"
 
 proc destroy*(w: Webview) = check webview_destroy(w), "destroy"
 proc run*(w: Webview) = check webview_run(w), "run"
@@ -112,17 +127,29 @@ proc nativeWidget*(w: Webview): pointer =
   ## The browser widget itself (WKWebView*, WebKitWebView*, or the WebView2
   ## host window), as opposed to the top-level window.
   webview_get_native_handle(w, 1)   # WEBVIEW_NATIVE_HANDLE_KIND_UI_WIDGET
-proc `title=`*(w: Webview; title: string) = check webview_set_title(w, title), "set_title"
+proc `title=`*(w: Webview; title: string) =
+  var title = title
+  check webview_set_title(w, title.toCString), "set_title"
 proc setSize*(w: Webview; width, height: int; hint = shNone) =
   check webview_set_size(w, width.cint, height.cint, hint), "set_size"
-proc navigate*(w: Webview; url: string) = check webview_navigate(w, url), "navigate"
-proc `html=`*(w: Webview; html: string) = check webview_set_html(w, html), "set_html"
-proc addInitScript*(w: Webview; js: string) = check webview_init(w, js), "init"
-proc eval*(w: Webview; js: string) = check webview_eval(w, js), "eval"
+proc navigate*(w: Webview; url: string) =
+  var url = url
+  check webview_navigate(w, url.toCString), "navigate"
+proc `html=`*(w: Webview; html: string) =
+  var html = html
+  check webview_set_html(w, html.toCString), "set_html"
+proc addInitScript*(w: Webview; js: string) =
+  var js = js
+  check webview_init(w, js.toCString), "init"
+proc eval*(w: Webview; js: string) =
+  var js = js
+  check webview_eval(w, js.toCString), "eval"
 proc dispatch*(w: Webview; fn: DispatchCallback; arg: pointer = nil) =
   check webview_dispatch(w, fn, arg), "dispatch"
 proc bindRaw*(w: Webview; name: string; fn: BindCallback; arg: pointer) =
-  check webview_bind(w, name, fn, arg), "bind " & name
+  var cname = name
+  check webview_bind(w, cname.toCString, fn, arg), "bind " & name
 proc respond*(w: Webview; id: cstring; status: int; json: string) =
   ## Resolves (status 0) or rejects (non-zero) the JS promise for call `id`.
-  check webview_return(w, id, status.cint, json), "return"
+  var json = json
+  check webview_return(w, id, status.cint, json.toCString), "return"

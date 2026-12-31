@@ -2,8 +2,12 @@
 ## built from a snapshot. Kept apart from the drawing (native/panel_macos.nim) so they
 ## can be unit tested.
 
+when defined(nimony):
+  {.feature: "v2".}
+
 import std/[algorithm, math, options, sequtils, strutils]
 import sysinfo, traytext, netinfo
+when defined(nimony): import compat
 
 const
   panelProcs* = 8         ## processes listed
@@ -83,7 +87,7 @@ proc cpuPanel*(s: Snapshot; history: openArray[float]; fahrenheit: bool): Panel 
     PanelRow(label: "System:", value: fmtPct(s.cpu.system), color: pcRed),
     PanelRow(label: "User:", value: fmtPct(s.cpu.user), color: pcBlue),
     PanelRow(label: "Idle:", value: fmtPct(s.cpu.idle), color: pcGray)]
-  var freqs: seq[PanelRow]
+  var freqs: seq[PanelRow] = @[]
   if s.cpu.freqAvg.isSome:
     freqs.add PanelRow(label: "All cores:", value: mhz(s.cpu.freqAvg.get))
   for g in s.cpu.groups:
@@ -115,10 +119,15 @@ proc fmtMem*(bytes: uint64): string =
 
 proc panelMem(p: ProcSnapshot): uint64 = (if p.footprint > 0: p.footprint else: p.mem)
 
+proc largerFirst(a, b: (uint64, int)): int =
+  result = cmp(b[0], a[0])
+  if result == 0: result = cmp(b[1], a[1])
+
 proc topByMemory*(procs: openArray[ProcSnapshot]; n = panelProcs): seq[ProcSnapshot] =
+  result = @[]
   var order = newSeq[(uint64, int)](procs.len)
   for i, p in procs: order[i] = (panelMem(p), i)
-  order.sort(Descending)
+  order.sort(largerFirst)
   for i in 0 ..< min(n, order.len): result.add procs[order[i][1]]
 
 proc ramPanel*(s: Snapshot; history: openArray[float]; top: openArray[ProcSnapshot]): Panel =
@@ -165,10 +174,12 @@ proc fmtDiskRate*(bytesPerSec: float): string =
 
 proc ioRate(p: ProcSnapshot): float = p.diskRead.get(0) + p.diskWrite.get(0)
 
+proc busierDisk(a, b: ProcSnapshot): int = cmp(ioRate(b), ioRate(a))
+
 proc topByDisk*(procs: openArray[ProcSnapshot]; n = panelDiskProcs): seq[ProcSnapshot] =
   ## Only processes that read or wrote something.
   result = procs.filterIt(ioRate(it) > 0)
-  result.sort(proc (a, b: ProcSnapshot): int = cmp(ioRate(b), ioRate(a)))
+  result.sort(busierDisk)
   if result.len > n: result.setLen(n)
 
 proc scaled(xs: openArray[float]; fmt: proc (v: float): string {.nimcall.}): tuple[shares: seq[float], peak: string] =
@@ -216,7 +227,8 @@ proc fmtNetRate*(bytesPerSec: float): string =
 
 proc flag*(country: string): string =
   ## "US" as its flag emoji: two regional indicator letters.
-  if country.len != 2 or not country.allCharsInSet({'A'..'Z'}): return ""
+  result = ""
+  if country.len != 2 or not country.allCharsInSet({'A'..'Z'}): return
   for c in country: result.add "\xF0\x9F\x87" & char(0xA6 + ord(c) - ord('A'))
 
 proc wrapAddress(a: string): string =
@@ -259,7 +271,7 @@ proc netPanel*(s: Snapshot; ups, downs: openArray[float]; info: NetInfo): Panel 
       PanelRow(label: "Status:", value: if info.up: "Up" else: "Down")]
     if info.mac.len > 0: rows.add PanelRow(label: "Physical address:", value: info.mac)
     result.sections.add PanelSection(title: "Interface", rows: rows)
-  var rows: seq[PanelRow]
+  var rows: seq[PanelRow] = @[]
   if info.localIp.len > 0: rows.add PanelRow(label: "Local IP:", value: wrapAddress(info.localIp))
   for p in info.publicIps:
     let f = flag(p.country)

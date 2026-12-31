@@ -39,6 +39,11 @@ test-intel:
 dump:
     nimble dump
 
+# macOS: build the app with Nimony, the compiler for Nim 3, into build/loadline-nimony
+[macos]
+nimony:
+    nimony c -d:release --nimcache:build/nimcache_nimony -o:build/loadline-nimony src/loadline.nim
+
 # Terminal dashboard (q quits)
 [unix]
 tui: release
